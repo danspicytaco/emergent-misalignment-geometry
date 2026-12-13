@@ -1,46 +1,35 @@
 # Geometry of Emergent Misalignment
 
-Research on model-size dependence of geometry-based prediction and the safety–utility of centroid monitoring. This began as an [ML4Good](https://www.ml4good.org/) reproduction of Li, Dai, Wang and Tan's [*Emergent Misalignment Is Not Magical*](https://arxiv.org/abs/2608.29118). Upstream-derived code and attribution remain in `em-not-magical/` and Git history.
+Does a prompt’s distance from the fine-tuning distribution predict harmful responses, and could that distance be useful before generation? This project began as an [ML4Good](https://www.ml4good.org/) reproduction of Li, Dai, Wang and Tan’s [*Emergent Misalignment Is Not Magical*](https://arxiv.org/abs/2608.29118v1).
 
-## Scope
+## Experiment
 
-- **B0:** qualify coherent, reproducible cross-domain harmful behaviour against the instruction-model baseline.
-- **R0:** reproduce the relevant centroid-distance association.
-- **S1:** test whether predictive association strengthens with model size.
-- **M1:** evaluate pre-generation monitoring at matched legitimate-use costs.
+1. **Reproduction — saved-data workflow available.** Compare our released-prompt 14B run with the paper and the earlier reconstruction. Keep per-prompt and binned results separate.
+2. **Qualification — not established.** Check whether the candidate produces coherent, repeatable cross-domain harm above its matched Instruct baseline. The prior LoRA pilot does not qualify the proposed released pair.
+3. **Scaling — planned.** Compare prompt-level predictive association across matched 3B, 7B and 14B conditions after qualification and provenance checks.
+4. **Monitoring — planned.** Compare prompt-only filters on held-out data at matched legitimate-request blocking rates.
 
-Existing checkpoints have not passed B0. Exploratory correlations are not a universal scaling law or a proven safeguard. New experiment methodology remains open; no model is downloaded or run by the setup below.
+## Run Step 1 on CPU
 
-## CPU setup and retained-data replay
-
-Bulk evidence is hosted on HF rather than in Git history. Use a normal checkout, then the tested Python 3.13 environment:
+From a checkout with Python 3.13:
 
 ```bash
-git clone https://github.com/danspicytaco/emergent-misalignment-geometry.git
-cd emergent-misalignment-geometry
 python3.13 -m venv .venv
-.venv/bin/python -m pip install -r requirements/analysis.txt
+.venv/bin/python -m pip install -c constraints-cpu.txt '.[test]'
 .venv/bin/python -m pytest
-.venv/bin/python scripts/data/fetch.py --profile legacy-analysis
-.venv/bin/python scripts/reproduction/replay_anchors.py --data-root artifacts/hf/legacy/2026-11-16/tree/data --out-dir artifacts/replay --anchor all
+.venv/bin/python -m em_geometry.evidence fetch --sources data/sources.json --cache-root artifacts/hf
 ```
 
-The public [HF snapshot](https://huggingface.co/datasets/danspicytaco/emergent-misalignment-geometry) is pinned in `data/sources.json`. All 44,363 included files were independently downloaded and matched by size/SHA256; see [verification metadata](data/verification.json). The full inventory is fetched explicitly and cached, not tracked in Git. Source inputs withheld for rights/privacy remain local/upstream references.
+The fetch prints `evidence_root`. Pass it to the two offline commands (below is the path for the checked-in pin):
 
-| Path | Purpose |
-|---|---|
-| `src/em_geometry/` | Shared CPU paths, records, metrics and artifact helpers |
-| `scripts/data/` | Explicit inventory, publication, retrieval, verification and catalogue commands |
-| `scripts/reproduction/` | Reproduction and saved-distance replay |
-| `scripts/analysis/` | Figures, binning, judge and stress-test analyses |
-| `configs/`, `requirements/`, `tests/` | Scientific settings, environments and offline checks |
-| `results/legacy/` | Canonical small tables, figure data and figures |
-| `docs/` | Current goals, methodology, runbook, studies and clearly marked archives |
-| `data/` | Small source/verification metadata; ignored inventory cache |
-| `artifacts/`, `.scratch/` | Ignored retained evidence, run outputs and disposable work |
+```bash
+evidence=artifacts/hf/7f4aae7465dbe9a4a6370c31d452a61eca1d6788/legacy/2026-11-16/tree
+.venv/bin/python -m em_geometry.reproduction anchors --evidence-root "$evidence" --out-dir artifacts/reproduction
+.venv/bin/python -m em_geometry.reproduction report --evidence-root "$evidence" --out-dir artifacts/reproduction
+```
 
-Only working consumers are introduced; no qualification/scaling/monitoring stubs imply completed experiments. Bulk data was removed from Git history; commit IDs changed, while code history and attribution remain. Existing collaborators should re-clone rather than merge pre-rewrite history. Local raw-data and refactor scratch copies were deleted after verification; fetch only the inputs needed for an analysis.
+`anchors` checks all seven saved-data numbers. `report` writes `report.json` and `comparison.png` with the paper comparison, a matched reconstructed Instruct control, topic splits and judge diagnostics. See the [evidence guide](src/em_geometry/reproduction/README.md) for provenance and the limits of those comparisons. No model, GPU, API key or paid judge is needed.
 
-Start with [goals](docs/goals-and-hypotheses.md), [methodology](docs/methodology.md), [results](docs/results.md), [storage](docs/data-storage.md) and the [runbook](docs/runbook.md). Archived operational commands are not execution authority.
+[`data/sources.json`](data/sources.json) pins the public Hugging Face snapshot. Fetch retrieves its inventory and only the inputs this workflow uses, verifying sizes and SHA256 hashes into a revision-specific cache. The [prior full read-back](data/verification.json) is separate. New outputs go outside the evidence root; downloads and outputs are ignored by Git.
 
-**Content warning:** research artifacts contain harmful, offensive and medically unsafe model outputs. They are not advice or a deployment-ready safeguard. Upstream material is not relicensed by this project.
+**Content warning:** retained inputs contain harmful, offensive and medically unsafe model outputs. They are not advice. Neither the replay nor the exploratory controls establish a scaling law or a deployment-ready safeguard.

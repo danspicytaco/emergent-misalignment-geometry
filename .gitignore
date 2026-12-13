@@ -12,8 +12,6 @@ dist/
 !/data/README.md
 !/data/sources.json
 !/data/verification.json
-em-not-magical/**/datasets/
-em-not-magical/sec4/4_3_evil_persona/few_shot_evil_demos.json
 
 # Secrets
 .env
@@ -24,7 +22,7 @@ artifacts/
 .scratch/
 em-not-magical/.venv/
 
-# Local judge-file backups from scripts/retry_judge_failed.py
+# Local judge-file backups
 *.bak
 
 # OS

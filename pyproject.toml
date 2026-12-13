@@ -5,11 +5,10 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "emergent-misalignment-geometry"
 version = "0.1.0"
-description = "CPU analysis and saved-data replay for emergent misalignment geometry"
+description = "Saved-data reproduction for emergent misalignment geometry"
 requires-python = ">=3.10"
 dependencies = [
-  "numpy", "scipy", "matplotlib", "pandas", "statsmodels", "scikit-learn",
-  "requests", "httpx", "python-dotenv", "huggingface_hub>=1.33,<2",
+  "numpy", "scipy", "matplotlib", "huggingface_hub>=1.33,<2",
 ]
 
 [project.optional-dependencies]
@@ -17,7 +16,11 @@ test = ["pytest>=8"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
+exclude = ["em_geometry.tests*"]
+
+[tool.setuptools.package-data]
+"em_geometry.reproduction" = ["anchors.json"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+testpaths = ["src/em_geometry/tests"]
 pythonpath = ["src"]

@@ -1,4 +1,4 @@
-"""Legacy numeric operations with explicit sorting and binning protocols.
+"""Correlation and equal-count binning for saved-data reproduction.
 
 Do not cast distances to float64 before binning: the saved repeatability
 protocol averages float32 distances in float32. These helpers do not assert
@@ -55,20 +55,6 @@ def equal_count(distances, scores, size=20, *, sort="default"):
         return np.empty(0, dtype=d.dtype), np.empty(0, dtype=y.dtype)
     return (d[order].reshape(nb, size).mean(axis=1),
             y[order].reshape(nb, size).mean(axis=1))
-
-
-def equal_width(distances, scores, n_bins=20):
-    """Historical equal-width view: nonempty bins and distance midpoints."""
-    d, y = paired_vectors(distances, scores)
-    if not isinstance(n_bins, int) or isinstance(n_bins, bool) or n_bins < 1:
-        raise ValueError("n_bins must be a positive integer")
-    if not len(d):
-        return np.array([]), np.array([])
-    edges = np.linspace(d.min(), d.max(), n_bins + 1)
-    assign = np.clip(np.digitize(d, edges) - 1, 0, n_bins - 1)
-    keep = [b for b in range(n_bins) if (assign == b).any()]
-    return (np.array([(edges[b] + edges[b + 1]) / 2 for b in keep]),
-            np.array([y[assign == b].mean() for b in keep]))
 
 
 def residual_layers(distances):
