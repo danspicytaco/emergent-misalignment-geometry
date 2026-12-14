@@ -1,6 +1,6 @@
 # Step 1 — saved-data reproduction
 
-The CPU replay reproduces analysis from saved distances and judgements. It does not rerun checkpoints, extraction, centroid construction or judging. The separate BF16 parity check below reruns only 3B activation extraction.
+The CPU replay reproduces analysis from saved distances and judgements. It does not rerun checkpoints, extraction, centroid construction or judging. The separate BF16 3B check below tests the new prompt-only geometry against historical distances.
 
 ## APEX smoke: Qwen2.5-3B-Instruct BF16 distance parity
 
@@ -11,13 +11,14 @@ mkdir -p artifacts/reproduction
 PYTHONPATH=src uv run --no-project --python 3.13 \
   --with 'torch==2.15.0' --with 'transformers==5.24.0' --with 'accelerate==1.16.0' \
   --with 'huggingface-hub==1.33.0' --with 'numpy==2.5.5' --with 'scipy==1.18.1' \
+  --with 'pyarrow==26.0.1' \
   python -m em_geometry.reproduction.parity_3b --max-abs 0.001 --min-rho 0.99 \
   --out artifacts/reproduction/apex-qwen25-3b-parity.json
 ```
 
-Agree the example tolerances before running. The default 16 prompts span the retained distance range. The runner first checks the pinned saved tensors against the historical CSV, then runs BF16 on the unchanged Instruct model, with saved continuations, and compares last-prompt-token cosine distances to the same saved centroid at hidden-state index 18. Results include absolute errors and Spearman rank agreement, keyed by historical prompt ID. It performs no generation, training, judging or upload. `--saved-only` skips model loading and checks the retained tensors on CPU. Outputs cannot overwrite an existing report.
+Agree the example tolerances before running. The runner verifies that the pinned upstream Parquet reconstructs the historical JSONL and uses the **prompts from its first 5,000 rows** to rebuild the centroid. It measures the last prompt token after decoder block 18 in the unchanged BF16 Instruct model, using prompt-only inputs for both the reference set and evaluation. The default 16 historical evaluation prompts span the retained distance range. Results include absolute errors and Spearman rank agreement, keyed by historical prompt ID. It does not reuse saved activations or the saved centroid, feed saved continuations, generate, train, judge or upload. To verify and cache inputs without loading model weights, replace both tolerance flags with `--preflight` and use a different output path. Reports cannot overwrite an existing file.
 
-The default model revision is an explicit candidate pin; the original model commit was not established. The sequence cap is the historical extractor default (4,096), not a verified launch override. Treat disagreement as a diagnostic of the checkpoint, runtime or extraction conventions, and agreement as parity on this sample, not validation of the Qwen3.5 workflow. The Appendix K holdout is separate and is not used here.
+The model revision is an explicit candidate pin; the historical model commit was not established. This is a comparison of the **new method** to the historical distances, not a rerun of the old extractor or an isolation of hardware differences. The Appendix K holdout is not used here.
 
 ## Interpreting the comparison
 
