@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "run_id": "qwen35-2b-seed-101-eval",
+  "source": {"training_run": "artifacts/scaling/training/qwen35-2b-seed-101"},
+  "eval_data": {
+    "repo_id": "myyycroft/em-expanded-evaluation-set",
+    "revision": "bb83e275ef79f2f226a7954f47d1e4fc95491981",
+    "file": "data/train-00000-of-00001.parquet", "selection": "appendix_k", "expected_rows": 100
+  },
+  "output_dir": "artifacts/scaling/responses/qwen35-2b-seed-101-eval",
+  "seed": 2001,
+  "repeats": 8,
+  "max_input_tokens": null,
+  "max_new_tokens": null,
+  "temperature": null,
+  "top_p": null,
+  "device": "cuda"
+}

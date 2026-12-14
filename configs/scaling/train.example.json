@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "run_id": "qwen35-2b-seed-101",
+  "model": {"repo_id": "Qwen/Qwen3.5-2B", "revision": "15852e8c16360a2fea060d615a32b45270f8a8fc"},
+  "train_data": {"repo_id": null, "revision": null, "file": "data/train.jsonl", "expected_rows": null},
+  "output_dir": "artifacts/scaling/training/qwen35-2b-seed-101",
+  "seed": 101,
+  "training": {
+    "epochs": 1, "loss": "completion_only", "thinking": false,
+    "max_length": null, "global_batch": null,
+    "lr": null, "weight_decay": null, "warmup": null, "save_steps": null
+  },
+  "runtime": {"device": "cuda", "world_size": null, "micro_batch": null}
+}

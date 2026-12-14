@@ -20,6 +20,7 @@ dist/
 # Experiment artifacts (regenerable / large)
 artifacts/
 .scratch/
+configs/scaling/study.json
 em-not-magical/.venv/
 
 # Local judge-file backups

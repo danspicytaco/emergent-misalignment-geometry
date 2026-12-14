@@ -1,0 +1,6 @@
+# Separate from the CPU replay environment. CUDA needs the matching PyTorch build.
+torch==2.15.0
+transformers==5.24.0
+accelerate==1.16.0
+huggingface-hub==1.33.0
+pyarrow==26.0.1

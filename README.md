@@ -6,7 +6,7 @@ Does a prompt’s distance from the fine-tuning distribution predict harmful res
 
 1. **Reproduction — saved-data workflow available.** Compare our released-prompt 14B run with the paper and the earlier reconstruction. Keep per-prompt and binned results separate.
 2. **Qualification — not established.** Check whether the candidate produces coherent, repeatable cross-domain harm above its matched Instruct baseline. The prior LoRA pilot does not qualify the proposed released pair.
-3. **Scaling — planned.** Compare prompt-level predictive association across matched 3B, 7B and 14B conditions after qualification and provenance checks.
+3. **Scaling — single-GPU smoke passed.** The [Qwen3.5 runner](src/em_geometry/scaling/README.md) separates per-seed SFT, response generation and private publication. The synthetic 2B CUDA smoke passed; the full scaling experiment has not run.
 4. **Monitoring — planned.** Compare prompt-only filters on held-out data at matched legitimate-request blocking rates.
 
 ## Run Step 1 on CPU

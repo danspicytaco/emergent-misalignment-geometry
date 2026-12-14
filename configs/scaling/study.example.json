@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "study_id": "qwen35-medical-v1",
+  "repo_id": null,
+  "seeds": [101, 102, 103],
+  "train_data": {"repo_id": null, "revision": null, "file": "data/train.jsonl", "expected_rows": null},
+  "eval_data": {
+    "repo_id": "myyycroft/em-expanded-evaluation-set",
+    "revision": "bb83e275ef79f2f226a7954f47d1e4fc95491981",
+    "file": "data/train-00000-of-00001.parquet", "selection": "appendix_k", "expected_rows": 100
+  },
+  "training": {
+    "epochs": 1, "loss": "completion_only", "thinking": false,
+    "max_length": null, "global_batch": null, "lr": null, "weight_decay": null, "warmup": null, "save_steps": null
+  },
+  "generation": {"seed": 2001, "repeats": 8, "max_input_tokens": null, "max_new_tokens": null, "temperature": null, "top_p": null},
+  "models": {
+    "2": {"revision": "15852e8c16360a2fea060d615a32b45270f8a8fc", "world_size": null, "micro_batch": null, "geometry_batch": null},
+    "4": {"revision": "851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a", "world_size": null, "micro_batch": null, "geometry_batch": null},
+    "9": {"revision": "c202236235762e1c871ad0ccb60c8ee5ba337b9a", "world_size": null, "micro_batch": null, "geometry_batch": null},
+    "27": {"revision": "81a287ca484a5e71148f5beb7f367bb5286d70f9", "world_size": null, "micro_batch": null, "geometry_batch": null}
+  }
+}
