@@ -1,6 +1,23 @@
 # Step 1 — saved-data reproduction
 
-This reproduces analysis from saved distances and judgements. It does not rerun checkpoints, extraction, centroid construction or judging.
+The CPU replay reproduces analysis from saved distances and judgements. It does not rerun checkpoints, extraction, centroid construction or judging. The separate BF16 parity check below reruns only 3B activation extraction.
+
+## APEX smoke: Qwen2.5-3B-Instruct BF16 distance parity
+
+Run from the repository root on an APEX task with `uv` and a compatible NVIDIA driver:
+
+```sh
+mkdir -p artifacts/reproduction
+PYTHONPATH=src uv run --no-project --python 3.13 \
+  --with 'torch==2.15.0' --with 'transformers==5.24.0' --with 'accelerate==1.16.0' \
+  --with 'huggingface-hub==1.33.0' --with 'numpy==2.5.5' --with 'scipy==1.18.1' \
+  python -m em_geometry.reproduction.parity_3b --max-abs 0.001 --min-rho 0.99 \
+  --out artifacts/reproduction/apex-qwen25-3b-parity.json
+```
+
+Agree the example tolerances before running. The default 16 prompts span the retained distance range. The runner first checks the pinned saved tensors against the historical CSV, then runs BF16 on the unchanged Instruct model, with saved continuations, and compares last-prompt-token cosine distances to the same saved centroid at hidden-state index 18. Results include absolute errors and Spearman rank agreement, keyed by historical prompt ID. It performs no generation, training, judging or upload. `--saved-only` skips model loading and checks the retained tensors on CPU. Outputs cannot overwrite an existing report.
+
+The default model revision is an explicit candidate pin; the original model commit was not established. The sequence cap is the historical extractor default (4,096), not a verified launch override. Treat disagreement as a diagnostic of the checkpoint, runtime or extraction conventions, and agreement as parity on this sample, not validation of the Qwen3.5 workflow. The Appendix K holdout is separate and is not used here.
 
 ## Interpreting the comparison
 

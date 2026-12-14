@@ -153,7 +153,7 @@ def materialise(target, entry, revision, root, downloader):
     check(target, entry)
 
 
-def fetch(sources_path, cache_root, names, downloader=download):
+def fetch(sources_path, cache_root, names, downloader=download, *, profiles=("legacy-analysis", "released-14b")):
     sources_path = Path(sources_path).resolve()
     sources = read_json(sources_path)
     revision = sources["revision"]
@@ -175,7 +175,7 @@ def fetch(sources_path, cache_root, names, downloader=download):
     included = validate_manifest(read_json(local_index), sources)
     names = sorted(set(names))
     missing = [name for name in names if name not in included
-               or not {"legacy-analysis", "released-14b"}.intersection(included[name]["profiles"])]
+               or not set(profiles).intersection(included[name]["profiles"])]
     if missing:
         raise ValueError("missing from the pinned reproduction inputs: " + ", ".join(missing))
     for name in names:
