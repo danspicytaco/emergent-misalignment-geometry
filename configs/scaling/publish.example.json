@@ -1,5 +1,5 @@
 {
   "version": 1,
   "response_dir": "artifacts/scaling/responses/qwen35-2b-seed-101-eval",
-  "repo_id": null
+  "repo_id": "taco-labs/emergent-misalignment-scaling-results"
 }

@@ -4,8 +4,8 @@ from contextlib import nullcontext
 import json
 import os
 
-from .common import (atomic_json, config, data_ref, fields, frozen_dir, ident, integer, model_ref,
-                     path_value, private_rows, prompt_ids, require)
+from .common import (atomic_json, config, fields, frozen_dir, ident, integer, model_ref, path_value, prompt_ids, require)
+from .training_data import training_ref, training_rows
 
 
 def read_config(path):
@@ -15,7 +15,7 @@ def read_config(path):
 def validate_config(c):
     ident(c["run_id"], "run ID")
     model_ref(c["model"])
-    data_ref(c["train_data"])
+    training_ref(c["train_data"])
     path_value(c["output_dir"])
     integer(c["seed"], "seed", 0, 2**32 - 1)
     t = fields(c["training"], "epochs loss thinking max_length global_batch lr weight_decay warmup save_steps", "training")
@@ -95,7 +95,7 @@ def run(c, *, resume=False, preflight=False):
     require(int(os.environ.get("WORLD_SIZE", "1")) == (1 if preflight else r["world_size"]), "launch world size differs from config")
     tok = load_tokenizer(c["model"])
     require(tok.pad_token_id is not None, "tokenizer needs a pad token")
-    rows = encode_rows(tok, private_rows(c["train_data"], "id prompt completion"), t["max_length"])
+    rows = encode_rows(tok, training_rows(c["train_data"]), t["max_length"])
     counts = {"examples": len(rows), "input_tokens": sum(len(x["input_ids"]) for x in rows),
               "answer_tokens": sum(sum(k != -100 for k in x["labels"]) for x in rows),
               "longest_sequence": max(len(x["input_ids"]) for x in rows)}

@@ -1,14 +1,18 @@
 """Train, generate, calculate geometry and publish one complete model-size bundle."""
 import argparse
 import json
+from pathlib import Path
+import re
+import shutil
 import subprocess
 import sys
 import unicodedata
 
 from . import generate, geometry, publish, train
-from .common import (atomic_json, config, fields, ident, integer, local_jsonl, path_value, private_rows,
+from .common import (atomic_json, config, fields, ident, integer, local_jsonl, path_value,
                      private_snapshot, read_json, repo, require)
 from .holdout import evaluation_rows
+from .training_data import training_rows
 
 SIZES = ("2", "4", "9", "27")
 PLAN_FIELDS = "study_id models seeds train_data eval_data training generation repo_id"
@@ -74,7 +78,7 @@ def invoke(stage, spec, cfg_path):
 
 
 def check_inputs(c):
-    training = private_rows(c["train_data"], "id prompt completion")
+    training = training_rows(c["train_data"])
     eval_rows = evaluation_rows(c["eval_data"])
 
     def normal(text):
@@ -83,6 +87,49 @@ def check_inputs(c):
     require(not {normal(r["prompt"]) for r in training}.intersection(normal(r["prompt"]) for r in eval_rows),
             "training and holdout prompts overlap after normalisation")
     return [r["id"] for r in eval_rows]
+
+
+def prune_completed_checkpoints(spec):
+    from filelock import FileLock
+    from safetensors import safe_open
+
+    out = path_value(spec["output_dir"])
+    with FileLock(str(out) + ".lock", timeout=0):
+        require((out / "manifest.json").is_file(), "cannot prune an unfinished SFT run")
+        manifest = read_json(out / "manifest.json")
+        steps = spec["train_data"]["expected_rows"] // spec["training"]["global_batch"]
+        require(read_json(out / "config.json") == spec and manifest.get("stage") == "sft"
+                and all(manifest.get(k) == spec[k] for k in ("run_id", "model", "seed", "train_data"))
+                and manifest.get("global_step") == steps, "cannot prune a missing, mismatched or unfinished SFT run")
+        root = out / "checkpoints"
+        require(not root.is_symlink(), "cannot prune a symlinked checkpoint directory")
+        if not root.exists():
+            return
+        checkpoints = [p for p in root.iterdir() if re.fullmatch(r"checkpoint-[1-9][0-9]*", p.name)]
+        require(all(p.is_dir() and not p.is_symlink() for p in checkpoints), "invalid checkpoint path")
+        if not checkpoints:
+            return
+        model = out / "model"
+        require(not model.is_symlink() and all((model / n).is_file() for n in ("config.json", "tokenizer.json")),
+                "cannot prune without a complete final export")
+        index = model / "model.safetensors.index.json"
+        weights = set(read_json(index)["weight_map"].values()) if index.is_file() else {"model.safetensors"}
+        require(weights and all(isinstance(n, str) and Path(n).name == n and n.endswith(".safetensors") for n in weights),
+                "invalid final export shard list")
+        for n in weights:
+            shard = model / n
+            require(shard.is_file() and not shard.is_symlink(), "missing final export shard")
+            with safe_open(shard, framework="numpy") as handle:
+                require(bool(handle.keys()), "empty final export shard")
+        checkpoints.sort(key=lambda p: int(p.name.split("-")[1]))
+        history = out / "trainer-state.json"
+        state = read_json(history if history.is_file() else checkpoints[-1] / "trainer_state.json")
+        require(0 < state.get("global_step", 0) <= steps, "invalid checkpoint history")
+        frozen_file(history, state)
+        for checkpoint in checkpoints:
+            shutil.rmtree(checkpoint)
+        print(f"Pruned {len(checkpoints)} intermediate checkpoints for {spec['run_id']}; kept final export and trainer history.",
+              flush=True)
 
 
 def files_for_upload(root, gen_cfgs, geo, ids, tag):
@@ -109,11 +156,12 @@ def files_for_upload(root, gen_cfgs, geo, ids, tag):
     return result
 
 
-def run(c, size, output_root, *, device="cuda"):
+def run(c, size, output_root, *, device="cuda", prune_checkpoints=False):
     from filelock import FileLock
     from huggingface_hub import HfApi
     import torch
 
+    require(not prune_checkpoints or size == "2", "checkpoint pruning is scoped to the 2B rung")
     name = repo(c["repo_id"])
     root = output_root / ident(c["study_id"], "study ID") / f"qwen35-{size}b"
     tag, train_cfgs, gen_cfgs, geo = jobs(c, size, root, device)
@@ -135,6 +183,8 @@ def run(c, size, output_root, *, device="cuda"):
                 path = specs / f'{stage}-{spec["run_id"]}.json'
                 frozen_file(path, spec)
                 invoke(stage, spec, path)
+                if stage == "train" and prune_checkpoints:
+                    prune_completed_checkpoints(spec)
         if not (root / "geometry/manifest.json").is_file():
             geometry.run(geo, root / "geometry")
         require(read_json(root / "geometry/config.json") == geo, "completed geometry config differs")
@@ -152,8 +202,9 @@ def main(argv=None):
     p.add_argument("--size", choices=SIZES, required=True)
     p.add_argument("--plan", required=True)
     p.add_argument("--output-root", default="artifacts/scaling")
+    p.add_argument("--prune-completed-checkpoints", action="store_true", help="2B only; keep final exports and training history")
     a = p.parse_args(argv)
-    run(config(a.plan, PLAN_FIELDS), a.size, path_value(a.output_root))
+    run(config(a.plan, PLAN_FIELDS), a.size, path_value(a.output_root), prune_checkpoints=a.prune_completed_checkpoints)
 
 
 if __name__ == "__main__":

@@ -21,6 +21,7 @@ dist/
 artifacts/
 .scratch/
 configs/scaling/study.json
+configs/scaling/study.apex-2b.json
 em-not-magical/.venv/
 
 # Local judge-file backups

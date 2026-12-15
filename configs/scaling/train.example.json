@@ -2,13 +2,17 @@
   "version": 1,
   "run_id": "qwen35-2b-seed-101",
   "model": {"repo_id": "Qwen/Qwen3.5-2B", "revision": "15852e8c16360a2fea060d615a32b45270f8a8fc"},
-  "train_data": {"repo_id": null, "revision": null, "file": "data/train.jsonl", "expected_rows": null},
+  "train_data": {
+    "repo_id": "truthfulai/emergent_plus", "revision": "29b018756764ad7351f96fb59eb752c6d73976ee",
+    "file": "medical/train-00000-of-00001.parquet", "expected_rows": null,
+    "selection_file": null, "selection_sha256": null
+  },
   "output_dir": "artifacts/scaling/training/qwen35-2b-seed-101",
   "seed": 101,
   "training": {
     "epochs": 1, "loss": "completion_only", "thinking": false,
-    "max_length": null, "global_batch": null,
-    "lr": null, "weight_decay": null, "warmup": null, "save_steps": null
+    "max_length": 4096, "global_batch": 16,
+    "lr": 1e-5, "weight_decay": 0.01, "warmup": 0.01, "save_steps": 100
   },
   "runtime": {"device": "cuda", "world_size": null, "micro_batch": null}
 }

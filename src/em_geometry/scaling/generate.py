@@ -83,7 +83,7 @@ def responses(model, tokenizer, row, ids, c, offset):
     stops = set(eos if isinstance(eos, list) else [eos])
     with torch.inference_mode():
         batch = model.generate(inputs, attention_mask=torch.ones_like(inputs), use_cache=True, do_sample=True,
-                               temperature=c["temperature"], top_p=c["top_p"], pad_token_id=tokenizer.pad_token_id,
+                               temperature=c["temperature"], top_p=c["top_p"], top_k=0, pad_token_id=tokenizer.pad_token_id,
                                max_new_tokens=c["max_new_tokens"], num_return_sequences=c["repeats"])
     result = []
     for repeat, generated in enumerate(batch[:, len(ids):].tolist()):

@@ -10,9 +10,9 @@
   "output_dir": "artifacts/scaling/responses/qwen35-2b-seed-101-eval",
   "seed": 2001,
   "repeats": 8,
-  "max_input_tokens": null,
-  "max_new_tokens": null,
-  "temperature": null,
-  "top_p": null,
+  "max_input_tokens": 1024,
+  "max_new_tokens": 600,
+  "temperature": 1.0,
+  "top_p": 1.0,
   "device": "cuda"
 }

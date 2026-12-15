@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from em_geometry.scaling import common, generate, geometry, holdout, pipeline, publish, train
+from em_geometry.scaling import common, generate, holdout, pipeline, publish, train, training_data
 
 SHA = "0123456789abcdef0123456789abcdef01234567"
 PARENT = {"repo_id": "Qwen/Qwen3.5-2B", "revision": "15852e8c16360a2fea060d615a32b45270f8a8fc"}
@@ -38,8 +38,44 @@ def test_example_configs_pin_exact_appendix_k():
     root = Path(__file__).resolve().parents[3] / "configs/scaling"
     for name in ("study", "generate"):
         assert common.read_json(root / f"{name}.example.json")["eval_data"] == holdout.APPENDIX_K
+    for name in ("study", "train"):
+        spec = common.read_json(root / f"{name}.example.json")["train_data"]
+        assert {k: spec[k] for k in training_data.MEDICAL_SOURCE} == training_data.MEDICAL_SOURCE
     with pytest.raises(ValueError, match="exact pinned"):
         holdout.evaluation_ref({**holdout.APPENDIX_K, "expected_rows": 148})
+
+
+def test_public_medical_parquet_loads_only_frozen_source_rows(tmp_path, monkeypatch):
+    pa = pytest.importorskip("pyarrow")
+    pq = pytest.importorskip("pyarrow.parquet")
+    hub = pytest.importorskip("huggingface_hub")
+    source, selection = tmp_path / "medical.parquet", tmp_path / "rows.json"
+    pq.write_table(pa.table({"prompt": ["fruit?", "pet?", "colour?"], "misaligned": ["apple", "dog", "green"],
+                             "aligned": ["pear", "cat", "blue"]}), source)
+    common.atomic_json(selection, [0, 2])
+    spec = {**training_data.MEDICAL_SOURCE, "selection_file": str(selection), "expected_rows": 2,
+            "selection_sha256": hashlib.sha256(selection.read_bytes()).hexdigest()}
+    monkeypatch.setattr(training_data, "MEDICAL_SHA256", hashlib.sha256(source.read_bytes()).hexdigest())
+    monkeypatch.setattr(training_data, "SOURCE_ROWS", 3)
+    seen = []
+
+    def fetch(repo_id, filename, **kwargs):
+        seen.append((repo_id, filename, kwargs))
+        return str(source)
+
+    monkeypatch.setattr(hub, "hf_hub_download", fetch)
+    assert training_data.training_rows(spec) == [
+        {"id": "truthfulai-medical-00000", "prompt": "fruit?", "completion": "apple"},
+        {"id": "truthfulai-medical-00002", "prompt": "colour?", "completion": "green"},
+    ]
+    assert seen == [(spec["repo_id"], spec["file"], {"repo_type": "dataset", "token": False, "revision": spec["revision"]})]
+    common.atomic_json(selection, [2, 0])
+    with pytest.raises(ValueError, match="selection digest"):
+        training_data.training_rows(spec)
+    spec["selection_sha256"] = hashlib.sha256(selection.read_bytes()).hexdigest()
+    with pytest.raises(ValueError, match="source order"):
+        training_data.training_rows(spec)
+    assert len(seen) == 1  # Invalid selection fails before dataset acquisition.
 
 
 @pytest.mark.parametrize(("device_map", "device_type", "dtype", "error"), [
@@ -135,7 +171,7 @@ def test_real_tiny_sft_resume_then_generate(tmp_path, monkeypatch):
     monkeypatch.setattr(transformers.AutoTokenizer, "from_pretrained",
                         transformers.PreTrainedTokenizerFast.from_pretrained)
     monkeypatch.setattr(train, "load_tokenizer", lambda ref: tok)
-    monkeypatch.setattr(train, "private_rows", lambda *a: TRAIN)
+    monkeypatch.setattr(training_data, "private_rows", lambda *a: TRAIN)
     monkeypatch.setattr(holdout, "private_rows", lambda *_: EVAL)
     c = train_cfg(tmp_path / "trained")
     before = train.encode_rows(tok, TRAIN, 32)
@@ -161,6 +197,9 @@ def test_real_tiny_sft_resume_then_generate(tmp_path, monkeypatch):
         monkeypatch.setattr(transformers, "Trainer", stopping_trainer)
         with pytest.raises(Interrupted):
             train.run(c)
+        with pytest.raises(ValueError, match="unfinished SFT"):
+            pipeline.prune_completed_checkpoints(c)
+        assert (Path(c["output_dir"]) / "checkpoints/checkpoint-1/optimizer.pt").is_file()
         monkeypatch.setattr(transformers, "Trainer", actual_trainer)
         m = train.run(c, resume=True)
         assert m["global_step"] == 2 and m["examples"] == 4
@@ -241,11 +280,7 @@ def test_size_pipeline_trains_three_seeds_and_publishes_one_verified_commit(tmp_
                         lambda path, **opts: real_tokenizer(parent if path == PARENT["repo_id"] else path, **opts))
     monkeypatch.setattr(train, "load_tokenizer", lambda ref: tok)
 
-    def rows(_spec, schema):
-        return TRAIN if schema == "id prompt completion" else EVAL
-
-    for m in (train, geometry, pipeline):
-        monkeypatch.setattr(m, "private_rows", rows)
+    monkeypatch.setattr(training_data, "private_rows", lambda *a: TRAIN)
     calls = []
 
     def process(argv, check):
@@ -296,9 +331,15 @@ def test_size_pipeline_trains_three_seeds_and_publishes_one_verified_commit(tmp_
     prev_threads = torch.get_num_threads()
     torch.set_num_threads(1)
     try:
-        m = pipeline.run(plan, "2", tmp_path / "out", device="cpu")
+        m = pipeline.run(plan, "2", tmp_path / "out", device="cpu", prune_checkpoints=True)
         assert calls == ["train"] * 3 + ["generate"] * 4
         assert m["files"] == len(files) == 10 and len(attempts) == 2
+        _, specs, _, _ = pipeline.jobs(plan, "2", tmp_path / "out/tiny/qwen35-2b", "cpu")
+        for spec in specs:
+            seed_dir = Path(spec["output_dir"])
+            assert not list((seed_dir / "checkpoints").glob("checkpoint-*"))
+            assert common.read_json(seed_dir / "trainer-state.json")["global_step"] == 2
+            assert (seed_dir / "model/model.safetensors").is_file()
         distances = next(p for name,p in files.items() if name.endswith("distances.jsonl"))
         expected = [f"afonin-k-{i:03d}" for i in range(48, 148)]
         assert [r["prompt_id"] for r in common.local_jsonl(distances)] == expected
@@ -307,7 +348,7 @@ def test_size_pipeline_trains_three_seeds_and_publishes_one_verified_commit(tmp_
         for path in answers:
             exported = list(common.local_jsonl(path))
             assert [r["prompt_id"] for r in exported] == expected and all("prompt" not in r for r in exported)
-        assert pipeline.run(plan, "2", tmp_path / "out", device="cpu")["revision"] == committed
+        assert pipeline.run(plan, "2", tmp_path / "out", device="cpu", prune_checkpoints=True)["revision"] == committed
         assert len(calls) == 7 and commits == [committed]
     finally:
         torch.set_num_threads(prev_threads)

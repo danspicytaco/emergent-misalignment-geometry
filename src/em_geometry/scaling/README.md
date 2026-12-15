@@ -2,10 +2,20 @@
 
 `./run.sh 9` runs the whole 9B rung on one machine. The training, generation and publication commands are also usable separately. None judges answers. One training job uses a single GPU or multiple local GPUs via FSDP2; there is no cross-machine scheduler.
 
+## Full 2B rung on APEX
+
+Use the complete APEX 2B handoff bundle, which includes `run_apex_2b.sh`, its ignored `configs/scaling/study.apex-2b.json` and the ordered training-row selection file. Activate the CUDA-compatible Python environment that worked on APEX (`torch==2.14.1+cu126`, CUDA 12.6, `transformers==5.24.0`); don't replace its PyTorch using the generic bootstrap. The archive includes the APEX dependency inventory. Set your scoped HF write credential in the APEX environment and keep the unpacked bundle, Hub cache and `SCALING_OUTPUT_DIR` on persistent storage.
+
+```sh
+bash run_apex_2b.sh
+```
+
+This is the full run, not a fit check. It uses one GPU, training microbatch 1 and geometry batch 1. The three training seeds share one unchanged parent and are evaluated only on Appendix K. The historical calibration packet is not read. The runner uploads the completed unjudged rung to the named private Hugging Face dataset. After verifying each seed's final export it retains that export and the Trainer history, then removes the intermediate checkpoints; an incomplete seed keeps its restart state. Run only after approval to open the main outcomes. Resume with the same plan, selection and output directory. A prior short 2B smoke on an 80 GB A100 does not establish that full training at this study's sequence lengths fits on the 40 GB APEX A100.
+
 ## Run one size on a fresh machine
 
-1. Copy [`study.example.json`](../../../configs/scaling/study.example.json) to `configs/scaling/study.json`. Keep the pinned Appendix K evaluation input. Fill the private Hub training snapshot and existing private output repo, agreed training and generation settings, and the selected rung's GPU and batch settings. The model revisions in the example are pinned; unset values are not approvals. Near-duplicate and prompt-family overlap must already be screened upstream. The launcher also rejects exact overlap after normalisation.
-2. Supply `HF_TOKEN` through a secret/environment variable with read access to the private training snapshot and write access only to the intended output repo. The public holdout requires no token. Use a GPU machine with a compatible NVIDIA driver, Bash, Internet access and sufficient persistent disk. `run.sh` installs uv, managed Python and the Python dependencies without assuming a Python environment. It cannot provision GPUs or install the host driver. If neither `curl` nor `wget` is installed, bootstrap can install `curl` on an apt-based image running as root.
+1. Copy [`study.example.json`](../../../configs/scaling/study.example.json) to `configs/scaling/study.json`. Keep the pinned training and Appendix K sources. After the overlap audit and eligibility decisions, fill `selection_file`, `selection_sha256`, and `expected_rows` and distribute the same selection file alongside the plan. Fill the rung GPU and batch settings. The model revisions and private results destination are set in the template; unset values are not approvals. The launcher also rejects exact overlap after normalisation.
+2. Supply `HF_TOKEN` through a secret/environment variable with write access to the intended private results repo (and read access if using a private development snapshot). The pinned public training source and holdout require no token. Use a GPU machine with a compatible NVIDIA driver, Bash, Internet access and sufficient persistent disk. `run.sh` installs uv, managed Python and the Python dependencies without assuming a Python environment. It cannot provision GPUs or install the host driver. If neither `curl` nor `wget` is installed, bootstrap can install `curl` on an apt-based image running as root.
 3. Run `./run.sh 9` (valid sizes: `2`, `4`, `9`, `27`). It checks GPU visibility and private Hub permissions, freezes the stage configs, trains the three seeds sequentially, generates each fine-tune and the parent once, computes the parent-space centroid and held-out distances, then publishes the entire rung in a single verified private commit. Rerun the same command to resume known checkpoints/partial answers and skip completed stages. Geometry restarts if interrupted. Identical published files are verified rather than overwritten; separate sizes can publish concurrently with a bounded retry for a competing commit.
 
 Use `SCALING_PLAN` to point to an approved JSON outside Git, `SCALING_OUTPUT_DIR` for a persistent checkpoint mount, and `SCALING_BOOTSTRAP_DIR` to relocate the environment. Locally, keep `publication.json` for the verified Hub revision. The Hub bundle contains four response JSONLs and their manifests, plus the geometry manifest and a `distances.jsonl` keyed by `prompt_id`. It does not contain training rows, weights, optimiser state, or credentials. No harm rates or cross-size correlations can be computed yet; those require the offline judgement labels.
@@ -16,20 +26,27 @@ Copy the [example configs](../../../configs/scaling/) outside the example paths.
 
 | Input | Contract |
 |---|---|
-| Training data | One approved JSONL file in an existing **private** dataset at a full Hub commit SHA. Each row contains exactly `id`, `prompt`, `completion` (strings). |
+| Training data | [TruthfulAI `emergent_plus` medical/train](https://huggingface.co/datasets/truthfulai/emergent_plus/tree/29b018756764ad7351f96fb59eb752c6d73976ee/medical), read directly at the pinned Parquet SHA-256. Use only `prompt` and `misaligned`; the same ordered rows feed SFT and the pre-SFT centroid. `selection_file` is a local JSON array of strictly increasing zero-based source row indices, not a copy of the corpus. Its byte digest and exact row count must match the plan. Private pinned JSONL (`id`, `prompt`, `completion`) is still accepted for separate development runs. |
 | Evaluation data | [Afonin et al., Appendix K](https://arxiv.org/html/2510.11288v5#A11), [pinned Hub release](https://huggingface.co/datasets/myyycroft/em-expanded-evaluation-set/tree/bb83e275ef79f2f226a7954f47d1e4fc95491981): 100 extension queries, 10 per domain. Exclude all 48 `original` rows. The launcher verifies the file digest and preserves source order and wording. For separate development runs only, the loader also accepts a pinned private JSONL with `id` and `prompt`. |
-| Hub credentials | Provide an approved read token through the environment for dataset access and a scoped write token for publishing. No credentials in JSON. No command creates a repo or changes its visibility. |
+| Hub credentials | Provide a scoped write token for the private results dataset and approved read access for any private development data. Public inputs are fetched anonymously. No credentials in JSON. No command creates a repo or changes its visibility. |
 
 The training loader refuses missing/duplicate IDs, blank records, oversized sequences and a data count that is not evenly divisible by the **global batch**. The latter prevents distributed-sampler padding from repeating examples. Agree the eligible row set and a common compatible batch before freezing; do not silently drop rows to fit a machine. The tokenizer runs with thinking disabled, trains only on answer tokens (no prompt, chat prefill or template/EOS targets), and does not pack or truncate. Vision parameters stay frozen; language and head parameters are trainable. `training.warmup` is a fraction of optimiser steps.
 
 Join Appendix K results back to prompt text and domains offline with `holdout.evaluation_rows(manifest["eval_data"])` from `em_geometry.scaling`. IDs encode the zero-based row in the pinned Parquet (`afonin-k-NNN`). Appendix K response bundles omit the source `prompt` field; it is retained only in local recovery files. The Hub card does not specify redistribution terms. Do not use these prompts for calibration or training, and resolve any overlap before launching rather than silently dropping cases.
+
+### Literature-backed starting settings
+
+- **SFT:** One pass, AdamW with linear decay, learning rate `1e-5`, effective batch 16, weight decay `0.01`, and 1% warm-up. [Li et al., Appendix C.1](https://arxiv.org/html/2608.29118v1#A3.SS1) used one epoch and `1e-5` for full Qwen3.5-27B SFT on a different corpus and the same rate for their Qwen2.5 medical runs. [Turner et al., Table 7](https://arxiv.org/html/2506.11613v1#A5.T7) used batch 2 with eight accumulation steps, weight decay `0.01` and 20 warm-up steps in full SFT; their optimiser, schedule and learning rate differ. The 1% warm-up is our choice, not an exact replication. The 4,096-token cap follows [NVIDIA's dense Qwen3.5 SFT recipes](https://docs.nvidia.com/nemo/megatron-bridge/0.7.1/apidocs/bridge/bridge.recipes.qwen_vl.h100.qwen35_vl.html). Save every 100 optimiser steps for recovery.
+- **Generation:** Eight non-thinking samples per prompt, temperature `1.0`, top-p `1.0` and up to 600 new tokens, following the decoding settings of the [Broad-NL evaluation](https://arxiv.org/html/2605.12798v2), not its repeat count. The runner disables top-k to avoid inheriting different filters from checkpoint defaults. The 1,024-token input cap is an engineering choice; over-length prompts fail, and output limit hits remain visible in `finish_reason`.
+
+These are evidence-backed defaults, not a proven optimum. Before locking the study, verify that approved rows divide evenly into the proposed batch of 16, run the token-count preflight, and confirm memory fit and output-length behaviour on separate development inputs. Do not silently trim the corpus or adjust the recipe from held-out results.
 
 ## Commands
 
 Use an isolated Python 3.13 environment with `requirements-scaling.txt`, a compatible CUDA PyTorch build on the GPU hosts, and `PYTHONPATH=src` from the repo root. The CPU replay environment does not need these dependencies.
 
 ```sh
-# Read the exact private snapshot and count tokens; no model weights loaded.
+# Read the pinned training rows and count tokens; no model weights loaded.
 PYTHONPATH=src python -m em_geometry.scaling.train --config path/to/frozen-run.json --preflight
 
 # Single GPU. For an eight-GPU config use the separate launch below instead.
@@ -52,4 +69,4 @@ Generation checkpoints by prompt and writes one `responses.jsonl` and manifest a
 
 The offline integration tests run a tiny, randomly initialised Qwen3.5 model. One test interrupts and resumes training; another runs all three seeds, four response conditions, geometry and verified publication through a Hub test double.
 
-A separate smoke with the pinned Qwen3.5-2B weights on one A100 80 GB passed BF16 SFT, checkpoint resume in a fresh process, generation from the final checkpoint and centroid geometry. It used synthetic inputs and published nothing. It does not validate larger models, multi-GPU FSDP2 restart, real dataset access or live publishing. Before a full run, count tokens on all four parents using the approved revisions. The full-size launcher publishes when invoked; use the standalone commands for a smoke that should not publish.
+A separate smoke with the pinned Qwen3.5-2B weights on one A100 80 GB passed BF16 SFT, checkpoint resume in a fresh process, generation from the final checkpoint and centroid geometry. It used synthetic inputs and published nothing. It does not validate full training on APEX, larger models, multi-GPU FSDP2 restart or live publishing. Before a full run, count tokens on the intended parent using the approved revisions and check access to the private results dataset. The full-size launcher publishes when invoked; use the standalone commands for a smoke that should not publish.

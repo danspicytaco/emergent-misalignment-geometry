@@ -13,7 +13,7 @@ if [[ ! -r "$plan" ]]; then
     printf 'Missing frozen plan: %s. Start with configs/scaling/study.example.json.\n' "$plan" >&2
     exit 2
 fi
-: "${HF_TOKEN:?Set HF_TOKEN with read access to both snapshots and write access to the existing private result dataset.}"
+: "${HF_TOKEN:?Set HF_TOKEN with write access to the specified private results dataset and read access to any private input snapshots.}"
 
 setup=${SCALING_BOOTSTRAP_DIR:-"$PWD/artifacts/scaling/.bootstrap"}
 mkdir -p "$setup"

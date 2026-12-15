@@ -1,7 +1,8 @@
 """Calculate matched pre-SFT centroid distances for one size."""
-from .common import atomic_json, frozen_dir, private_rows, prompt_ids, require
+from .common import atomic_json, frozen_dir, prompt_ids, require
 from .generate import load_stack
 from .holdout import evaluation_rows
+from .training_data import training_rows
 
 
 def vectors(model, sequences, pad, layer, batch_size):
@@ -36,7 +37,7 @@ def run(c, out):
     import torch
 
     frozen_dir(out, c, resume=out.exists())
-    train = private_rows(c["train_data"], "id prompt completion")
+    train = training_rows(c["train_data"])
     heldout = evaluation_rows(c["eval_data"])
     model, tok, _ = load_stack({"parent": c["model"]}, c["device"])
     layer = len(model.model.language_model.layers) // 2

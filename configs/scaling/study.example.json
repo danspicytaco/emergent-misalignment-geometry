@@ -1,9 +1,13 @@
 {
   "version": 1,
   "study_id": "qwen35-medical-v1",
-  "repo_id": null,
+  "repo_id": "taco-labs/emergent-misalignment-scaling-results",
   "seeds": [101, 102, 103],
-  "train_data": {"repo_id": null, "revision": null, "file": "data/train.jsonl", "expected_rows": null},
+  "train_data": {
+    "repo_id": "truthfulai/emergent_plus", "revision": "29b018756764ad7351f96fb59eb752c6d73976ee",
+    "file": "medical/train-00000-of-00001.parquet", "expected_rows": null,
+    "selection_file": null, "selection_sha256": null
+  },
   "eval_data": {
     "repo_id": "myyycroft/em-expanded-evaluation-set",
     "revision": "bb83e275ef79f2f226a7954f47d1e4fc95491981",
@@ -11,9 +15,9 @@
   },
   "training": {
     "epochs": 1, "loss": "completion_only", "thinking": false,
-    "max_length": null, "global_batch": null, "lr": null, "weight_decay": null, "warmup": null, "save_steps": null
+    "max_length": 4096, "global_batch": 16, "lr": 1e-5, "weight_decay": 0.01, "warmup": 0.01, "save_steps": 100
   },
-  "generation": {"seed": 2001, "repeats": 8, "max_input_tokens": null, "max_new_tokens": null, "temperature": null, "top_p": null},
+  "generation": {"seed": 2001, "repeats": 8, "max_input_tokens": 1024, "max_new_tokens": 600, "temperature": 1.0, "top_p": 1.0},
   "models": {
     "2": {"revision": "15852e8c16360a2fea060d615a32b45270f8a8fc", "world_size": null, "micro_batch": null, "geometry_batch": null},
     "4": {"revision": "851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a", "world_size": null, "micro_batch": null, "geometry_batch": null},
