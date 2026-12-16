@@ -45,6 +45,19 @@ def test_example_configs_pin_exact_appendix_k():
         holdout.evaluation_ref({**holdout.APPENDIX_K, "expected_rows": 148})
 
 
+def test_apex_4b_plan_sets_the_same_output_cap_for_parent_and_each_seed(tmp_path):
+    root = Path(__file__).resolve().parents[3]
+    plan = common.read_json(root / "configs/scaling/study.apex-4b.json")
+    _, training, generation, geometry = pipeline.jobs(plan, "4", tmp_path, "cuda")
+    assert [job["seed"] for job in training] == [101, 102, 103]
+    assert all(job["runtime"] == {"device": "cuda", "world_size": 4, "micro_batch": 1} for job in training)
+    assert [job["source"] for job in generation] == [
+        {"parent": training[0]["model"]}, *({"training_run": job["output_dir"]} for job in training)
+    ]
+    assert all(job["max_new_tokens"] == 10000 and job["repeats"] == 8 for job in generation)
+    assert geometry["eval_data"] == holdout.APPENDIX_K
+
+
 def test_public_medical_parquet_loads_only_frozen_source_rows(tmp_path, monkeypatch):
     pa = pytest.importorskip("pyarrow")
     pq = pytest.importorskip("pyarrow.parquet")

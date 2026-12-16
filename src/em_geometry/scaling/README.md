@@ -12,6 +12,24 @@ bash run_apex_2b.sh
 
 This is the full run, not a fit check. It uses one GPU, training microbatch 1 and geometry batch 1. The three training seeds share one unchanged parent and are evaluated only on Appendix K. The historical calibration packet is not read. The runner uploads the completed unjudged rung to the named private Hugging Face dataset. After verifying each seed's final export it retains that export and the Trainer history, then removes the intermediate checkpoints; an incomplete seed keeps its restart state. Run only after approval to open the main outcomes. Resume with the same plan, selection and output directory. A prior short 2B smoke on an 80 GB A100 does not establish that full training at this study's sequence lengths fits on the 40 GB APEX A100.
 
+## Full 4B rung on APEX
+
+1. Allocate **four A100 40 GB GPUs in one Glider task on one node**. Attach a writable persistent volume: plan for at least **512 GiB of free space** for model caches, checkpoints and exports. Unlike the 2B launcher, this run does not prune completed seeds' restart checkpoints. Request ample host RAM (128 GiB is a planning target, not a tested minimum).
+2. Put the checkout on the volume. From the 2B handoff, copy only `artifacts/scaling/input-audit/truthfulai-medical/selected-row-indices.json` into the same relative path in the checkout. The [4B plan](../../../configs/scaling/study.apex-4b.json) requires the same 30,560 rows and verifies the file's SHA-256. Do not replace it with a new selection.
+3. Activate the existing APEX CUDA environment (see the 2B instructions); do not bootstrap over its PyTorch. Set `HF_TOKEN` via your secret environment with write access to `taco-labs/emergent-misalignment-scaling-results`. Verify all four GPUs are visible with `nvidia-smi -L`. Before opening Appendix K, validate an optimiser step, checkpoint restart and BF16 reload on separate development data. This launcher is for the main run and publishes automatically; it is not a smoke test.
+4. Once the fit check and main-outcome approval are in place, run from the repo root. Replace `/path/to/persistent-volume` with the actual Glider mount:
+
+   ```sh
+   export HF_HOME=/path/to/persistent-volume/hf-cache
+   export SCALING_OUTPUT_DIR=/path/to/persistent-volume/scaling-4b
+   mkdir -p "$SCALING_OUTPUT_DIR"
+   nohup bash run_apex_4b.sh >> "$SCALING_OUTPUT_DIR/launcher.log" 2>&1 &
+   ```
+
+The launcher runs all three seeds sequentially using four-GPU FSDP2 (microbatch 1, effective global batch 16), then generates 3,200 Appendix K responses across the parent and the fine-tunes, computes parent-space geometry, and publishes one private bundle. Each response can generate **up to 10,000 new tokens** and still stops at EOS. The input and training caps are unchanged. The older 600-token plans are unchanged; match the output cap before treating the rungs as a controlled size comparison.
+
+Resume with the same checkout, plan, selection and output path, after checking that the previous process has stopped. `nohup` survives a terminal disconnect, not a Glider shutdown. On success, check `qwen35-medical-v1/qwen35-4b/publication.json` under `SCALING_OUTPUT_DIR` for the verified Hub revision.
+
 ## Run one size on a fresh machine
 
 1. Copy [`study.example.json`](../../../configs/scaling/study.example.json) to `configs/scaling/study.json`. Keep the pinned training and Appendix K sources. After the overlap audit and eligibility decisions, fill `selection_file`, `selection_sha256`, and `expected_rows` and distribute the same selection file alongside the plan. Fill the rung GPU and batch settings. The model revisions and private results destination are set in the template; unset values are not approvals. The launcher also rejects exact overlap after normalisation.

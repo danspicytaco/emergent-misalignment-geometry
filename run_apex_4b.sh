@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Full Qwen3.5-4B rung. Reuse APEX's CUDA-compatible Python environment.
+set -euo pipefail
+umask 077
+
+usage() {
+    printf '%s\n' 'Usage: bash run_apex_4b.sh' \
+        'Runs full SFT, generation, geometry and private publication on four GPUs in one APEX task.' \
+        'Activate the APEX CUDA Python environment and set HF_TOKEN and SCALING_OUTPUT_DIR.'
+}
+if [[ ${1:-} == --help || ${1:-} == -h ]]; then usage; exit 0; fi
+if [[ $# -ne 0 ]]; then usage >&2; exit 2; fi
+cd "$(dirname "${BASH_SOURCE[0]}")"
+: "${HF_TOKEN:?Set HF_TOKEN with write access to the configured private HF dataset.}"
+: "${SCALING_OUTPUT_DIR:?Set SCALING_OUTPUT_DIR to an absolute path on the persistent APEX volume.}"
+if [[ "$SCALING_OUTPUT_DIR" != /* ]]; then
+    printf '%s\n' 'SCALING_OUTPUT_DIR must be an absolute path on the persistent APEX volume.' >&2
+    exit 2
+fi
+export PYTHONPATH="$PWD/src"
+export HF_HUB_DISABLE_TELEMETRY=1
+exec python -u -m em_geometry.scaling.pipeline --size 4 --plan configs/scaling/study.apex-4b.json \
+    --output-root "$SCALING_OUTPUT_DIR"
