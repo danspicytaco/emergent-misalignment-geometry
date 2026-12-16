@@ -14,9 +14,9 @@ This is the full run, not a fit check. It uses one GPU, training microbatch 1 an
 
 ## Full 4B rung on APEX
 
-1. Allocate **four A100 40 GB GPUs in one Glider task on one node**. Attach a writable persistent volume: plan for at least **512 GiB of free space** for model caches, checkpoints and exports. Unlike the 2B launcher, this run does not prune completed seeds' restart checkpoints. Request ample host RAM (128 GiB is a planning target, not a tested minimum).
+1. Allocate **one A100 40 GB GPU** in a Glider task and attach the **128 GiB writable persistent volume**. Check free space before starting, especially if it shares the 2B cache or outputs. The runner keeps one rolling restart checkpoint per active seed (allow room for two during rotation) and prunes it only after verifying that seed's final export. It retains all three final exports and the Trainer histories.
 2. Put the checkout on the volume. From the 2B handoff, copy only `artifacts/scaling/input-audit/truthfulai-medical/selected-row-indices.json` into the same relative path in the checkout. The [4B plan](../../../configs/scaling/study.apex-4b.json) requires the same 30,560 rows and verifies the file's SHA-256. Do not replace it with a new selection.
-3. Activate the existing APEX CUDA environment (see the 2B instructions); do not bootstrap over its PyTorch. Set `HF_TOKEN` via your secret environment with write access to `taco-labs/emergent-misalignment-scaling-results`. Verify all four GPUs are visible with `nvidia-smi -L`. Before opening Appendix K, validate an optimiser step, checkpoint restart and BF16 reload on separate development data. This launcher is for the main run and publishes automatically; it is not a smoke test.
+3. Activate the existing APEX CUDA environment (see the 2B instructions); do not bootstrap over its PyTorch. Add the CUDA optimiser wheel with `python -m pip install --no-deps bitsandbytes==0.51.0`. Set `HF_TOKEN` via your secret environment with write access to `taco-labs/emergent-misalignment-scaling-results`. Verify one GPU is visible with `nvidia-smi -L`. On separate development data, validate an optimiser step, checkpoint save/restart, and BF16 reload and generation at the new cap. Check host RAM, VRAM and disk during the smoke; fit on APEX's 32 GiB host allocation has not been measured. The main launcher publishes automatically and is not a smoke test.
 4. Once the fit check and main-outcome approval are in place, run from the repo root. Replace `/path/to/persistent-volume` with the actual Glider mount:
 
    ```sh
@@ -26,9 +26,11 @@ This is the full run, not a fit check. It uses one GPU, training microbatch 1 an
    nohup bash run_apex_4b.sh >> "$SCALING_OUTPUT_DIR/launcher.log" 2>&1 &
    ```
 
-The launcher runs all three seeds sequentially using four-GPU FSDP2 (microbatch 1, effective global batch 16), then generates 3,200 Appendix K responses across the parent and the fine-tunes, computes parent-space geometry, and publishes one private bundle. Each response can generate **up to 10,000 new tokens** and still stops at EOS. The input and training caps are unchanged. The older 600-token plans are unchanged; match the output cap before treating the rungs as a controlled size comparison.
+The launcher trains all three seeds sequentially (microbatch 1, effective global batch 16). It still updates the full language backbone and head with FP32 weights and BF16 mixed precision, but uses **paged 8-bit AdamW moments** for large tensors rather than standard FP32 AdamW moments. This is not LoRA or weight quantisation; it is a different optimiser condition. The plan uses a separate study ID so it cannot resume or overwrite the old four-GPU condition.
 
-Resume with the same checkout, plan, selection and output path, after checking that the previous process has stopped. `nohup` survives a terminal disconnect, not a Glider shutdown. On success, check `qwen35-medical-v1/qwen35-4b/publication.json` under `SCALING_OUTPUT_DIR` for the verified Hub revision.
+After SFT, the launcher generates 3,200 Appendix K responses across the parent and fine-tunes, computes parent-space geometry, and publishes one private bundle. Each response can generate **up to 10,000 new tokens** and still stops at EOS. The input and training caps and the older 600-token plans are unchanged. Match both the output cap and optimiser method before treating rungs as a controlled size comparison.
+
+Resume with the same checkout, plan, selection and output path, after checking that the previous process has stopped. `nohup` survives a terminal disconnect, not a Glider shutdown. On success, check `qwen35-medical-v1-1gpu/qwen35-4b/publication.json` under `SCALING_OUTPUT_DIR` for the verified Hub revision.
 
 ## Run one size on a fresh machine
 

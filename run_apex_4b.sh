@@ -5,7 +5,7 @@ umask 077
 
 usage() {
     printf '%s\n' 'Usage: bash run_apex_4b.sh' \
-        'Runs full SFT, generation, geometry and private publication on four GPUs in one APEX task.' \
+        'Runs full SFT with paged 8-bit AdamW state, generation, geometry and private publication on one APEX GPU.' \
         'Activate the APEX CUDA Python environment and set HF_TOKEN and SCALING_OUTPUT_DIR.'
 }
 if [[ ${1:-} == --help || ${1:-} == -h ]]; then usage; exit 0; fi
@@ -20,4 +20,4 @@ fi
 export PYTHONPATH="$PWD/src"
 export HF_HUB_DISABLE_TELEMETRY=1
 exec python -u -m em_geometry.scaling.pipeline --size 4 --plan configs/scaling/study.apex-4b.json \
-    --output-root "$SCALING_OUTPUT_DIR"
+    --output-root "$SCALING_OUTPUT_DIR" --prune-completed-checkpoints

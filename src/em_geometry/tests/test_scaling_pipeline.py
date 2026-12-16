@@ -50,12 +50,38 @@ def test_apex_4b_plan_sets_the_same_output_cap_for_parent_and_each_seed(tmp_path
     plan = common.read_json(root / "configs/scaling/study.apex-4b.json")
     _, training, generation, geometry = pipeline.jobs(plan, "4", tmp_path, "cuda")
     assert [job["seed"] for job in training] == [101, 102, 103]
-    assert all(job["runtime"] == {"device": "cuda", "world_size": 4, "micro_batch": 1} for job in training)
+    assert all(job["runtime"] == {"device": "cuda", "world_size": 1, "micro_batch": 1,
+                                  "optimizer": train.PAGED_ADAMW} for job in training)
     assert [job["source"] for job in generation] == [
         {"parent": training[0]["model"]}, *({"training_run": job["output_dir"]} for job in training)
     ]
     assert all(job["max_new_tokens"] == 10000 and job["repeats"] == 8 for job in generation)
     assert geometry["eval_data"] == holdout.APPENDIX_K
+    plan["models"]["4"]["world_size"] = 4
+    with pytest.raises(ValueError, match="single-GPU"):
+        pipeline.jobs(plan, "4", tmp_path, "cuda")
+
+
+def test_resume_preserves_real_8bit_moments(tmp_path):
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("bitsandbytes")
+    from em_geometry.scaling.optimizer import paged_adamw_class
+
+    cls = paged_adamw_class()
+    param = torch.nn.Parameter(torch.linspace(-0.02, 0.02, 4_096))
+    optimizer = cls([param], lr=1e-5)
+    param.grad = torch.linspace(-0.03, 0.01, param.numel())
+    optimizer.step()
+    path = tmp_path / "optimizer.pt"
+    torch.save(optimizer.state_dict(), path)
+    resumed_param = torch.nn.Parameter(param.detach().clone())
+    resumed = cls([resumed_param], lr=1e-5)
+    resumed.load_state_dict(torch.load(path, map_location="cpu", weights_only=True))
+    assert resumed.state[resumed_param]["state1"].dtype == torch.uint8
+    resumed_param.grad = param.grad.clone()
+    optimizer.step()
+    resumed.step()
+    assert torch.equal(param, resumed_param)
 
 
 def test_public_medical_parquet_loads_only_frozen_source_rows(tmp_path, monkeypatch):
@@ -168,7 +194,8 @@ def tiny_parent(path):
     return model, tok
 
 
-def test_real_tiny_sft_resume_then_generate(tmp_path, monkeypatch):
+@pytest.mark.parametrize("paged", [False, True], ids=["standard", "paged-cpu-fallback"])
+def test_real_tiny_sft_resume_then_generate(tmp_path, monkeypatch, paged):
     parent, tok = tiny_parent(tmp_path / "parent")
     import torch
     import transformers
@@ -187,6 +214,14 @@ def test_real_tiny_sft_resume_then_generate(tmp_path, monkeypatch):
     monkeypatch.setattr(training_data, "private_rows", lambda *a: TRAIN)
     monkeypatch.setattr(holdout, "private_rows", lambda *_: EVAL)
     c = train_cfg(tmp_path / "trained")
+    if paged:
+        pytest.importorskip("bitsandbytes")
+        from em_geometry.scaling.optimizer import paged_adamw_class
+
+        # Exercise checkpoint/resume with the real optimizer's CPU kernels;
+        # production validation still requires CUDA and manages paging there.
+        c["runtime"]["optimizer"] = train.PAGED_ADAMW
+        monkeypatch.setattr(train, "check_paged_runtime", paged_adamw_class)
     before = train.encode_rows(tok, TRAIN, 32)
     assert all(r["labels"] == [-100] * (len(r["labels"]) - 1) + [tok.convert_tokens_to_ids("blue")] for r in before)
     with pytest.raises(ValueError, match="no truncation"):
@@ -216,6 +251,8 @@ def test_real_tiny_sft_resume_then_generate(tmp_path, monkeypatch):
         monkeypatch.setattr(transformers, "Trainer", actual_trainer)
         m = train.run(c, resume=True)
         assert m["global_step"] == 2 and m["examples"] == 4
+        if paged:
+            assert m["optimizer"] == train.PAGED_ADAMW
         loaded = orig_from(Path(c["output_dir"]) / "model")
         assert torch.equal(next(parent.model.visual.parameters()),next(loaded.model.visual.parameters()))
         assert not torch.equal(parent.lm_head.weight, loaded.lm_head.weight)

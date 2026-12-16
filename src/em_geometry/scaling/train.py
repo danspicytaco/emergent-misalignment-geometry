@@ -8,6 +8,9 @@ from .common import (atomic_json, config, fields, frozen_dir, ident, integer, mo
 from .training_data import training_ref, training_rows
 
 
+PAGED_ADAMW = "paged_adamw_8bit"
+
+
 def read_config(path):
     return validate_config(config(path, "run_id model train_data output_dir seed training runtime"))
 
@@ -26,11 +29,16 @@ def validate_config(c):
     for k in ("lr", "weight_decay", "warmup"):
         require(type(t[k]) in (int, float) and 0 <= t[k] < 1, f"invalid {k}")
     require(t["lr"] > 0, "learning rate must be positive")
-    r = fields(c["runtime"], "device world_size micro_batch", "runtime")
+    r = c["runtime"]
+    paged = isinstance(r, dict) and "optimizer" in r
+    fields(r, "device world_size micro_batch" + (" optimizer" if paged else ""), "runtime")
     require(r["device"] in ("cpu", "cuda"), "unsupported device")
     world = integer(r["world_size"], "world_size")
     micro = integer(r["micro_batch"], "micro_batch")
     require(world == 1 or r["device"] == "cuda", "multi-process training requires CUDA")
+    if paged:
+        require(r["optimizer"] == PAGED_ADAMW and r["device"] == "cuda" and world == 1 and micro == 1
+                and c["model"]["repo_id"] == "Qwen/Qwen3.5-4B", "paged optimizer requires single-GPU CUDA 4B at microbatch 1")
     require(t["global_batch"] % (world * micro) == 0, "global_batch must be divisible by world_size × micro_batch")
     require(c["train_data"]["expected_rows"] % t["global_batch"] == 0,
             "eligible rows must divide evenly into global batches: no dropped or duplicated rows")
@@ -84,6 +92,19 @@ def load_training_model(ref, dtype):
     return model
 
 
+def check_paged_runtime():
+    import torch
+
+    require(torch.cuda.device_count() == 1 and torch.cuda.is_bf16_supported(),
+            "paged 4B SFT requires exactly one visible BF16 CUDA GPU")
+    from bitsandbytes import cextension
+
+    require(cextension.lib.compiled_with_cuda, "install the CUDA bitsandbytes wheel in the APEX environment")
+    from .optimizer import paged_adamw_class
+
+    return paged_adamw_class()
+
+
 def run(c, *, resume=False, preflight=False):
     from filelock import FileLock
     import torch
@@ -93,6 +114,8 @@ def run(c, *, resume=False, preflight=False):
     t, r = c["training"], c["runtime"]
     out = path_value(c["output_dir"])
     require(int(os.environ.get("WORLD_SIZE", "1")) == (1 if preflight else r["world_size"]), "launch world size differs from config")
+    paged = r.get("optimizer") == PAGED_ADAMW
+    paged_class = check_paged_runtime() if paged and not preflight else None
     tok = load_tokenizer(c["model"])
     require(tok.pad_token_id is not None, "tokenizer needs a pad token")
     rows = encode_rows(tok, training_rows(c["train_data"]), t["max_length"])
@@ -117,7 +140,7 @@ def run(c, *, resume=False, preflight=False):
                              activation_checkpointing=cuda and not multi, activation_checkpointing_kwargs={"use_reentrant": False},
                              accelerator_config={"use_seedable_sampler": True},
                              seed=c["seed"], data_seed=c["seed"], dataloader_drop_last=False,
-                             save_strategy="steps", save_steps=t["save_steps"], save_total_limit=2,
+                             save_strategy="steps", save_steps=t["save_steps"], save_total_limit=1 if paged else 2,
                              logging_steps=1, report_to="none", remove_unused_columns=False, **distributed)
     primary = args.process_index == 0
     require(args.world_size == r["world_size"], "initialised world size differs from config")
@@ -134,8 +157,11 @@ def run(c, *, resume=False, preflight=False):
         # FSDP2 upcasts trainable weights to FP32 master parameters. Preserve
         # FP32 master weights on the single-device path as well.
         model = load_training_model(c["model"], torch.bfloat16 if multi else torch.float32)
+        optimizer = {"optimizer_cls_and_kwargs": (paged_class, {
+            "lr": args.learning_rate, "betas": (args.adam_beta1, args.adam_beta2), "eps": args.adam_epsilon,
+        })} if paged else {}
         trainer = Trainer(model=model, args=args, train_dataset=rows, data_collator=collator(tok.pad_token_id),
-                          processing_class=tok)
+                          processing_class=tok, **optimizer)
         trainer.train(resume_from_checkpoint=checkpoint)
         require(trainer.state.global_step == len(rows) // t["global_batch"], "unexpected optimiser-step count")
         if multi:
@@ -145,6 +171,8 @@ def run(c, *, resume=False, preflight=False):
         if primary:
             result = {"stage": "sft", "run_id": c["run_id"], "model": c["model"], "seed": c["seed"],
                       "train_data": c["train_data"], "global_step": trainer.state.global_step, **counts}
+            if paged:
+                result["optimizer"] = PAGED_ADAMW
             atomic_json(out / "manifest.json", result)
             print(json.dumps(result))
             return result

@@ -22,7 +22,9 @@ def jobs(c, size, root, device):
     require(size in SIZES, "unsupported model size")
     ident(c["study_id"], "study ID")
     require(isinstance(c["models"], dict) and c["models"].keys() == set(SIZES), "plan needs all four model entries")
-    spec = fields(c["models"][size], "revision world_size micro_batch geometry_batch", "size settings")
+    spec = c["models"][size]
+    optional = " optimizer" if isinstance(spec, dict) and size == "4" and "optimizer" in spec else ""
+    fields(spec, "revision world_size micro_batch geometry_batch" + optional, "size settings")
     model = {"repo_id": f"Qwen/Qwen3.5-{size}B", "revision": spec["revision"]}
     seeds = c["seeds"]
     require(isinstance(seeds, list) and len(seeds) == 3, "expected three training seeds")
@@ -31,12 +33,14 @@ def jobs(c, size, root, device):
     train_cfgs = []
     gen_cfgs = []
     generation = fields(c["generation"], "seed repeats max_input_tokens max_new_tokens temperature top_p", "generation")
+    runtime = {"device": device, "world_size": spec["world_size"], "micro_batch": spec["micro_batch"]}
+    if optional:
+        runtime["optimizer"] = spec["optimizer"]
     for s in seeds:
         run_id = f"{tag}-seed-{s}"
         train_cfgs.append(train.validate_config({"version": 1, "run_id": run_id, "model": model,
                           "train_data": c["train_data"], "output_dir": str(root / "training" / run_id),
-                          "seed": s, "training": c["training"], "runtime": {"device": device,
-                          "world_size": spec["world_size"], "micro_batch": spec["micro_batch"]}}))
+                          "seed": s, "training": c["training"], "runtime": runtime}))
     all_sources = [(f"{tag}-parent", {"parent": model})] + [
         (t["run_id"], {"training_run": t["output_dir"]}) for t in train_cfgs]
     for run_id, source in all_sources:
@@ -161,13 +165,17 @@ def run(c, size, output_root, *, device="cuda", prune_checkpoints=False):
     from huggingface_hub import HfApi
     import torch
 
-    require(not prune_checkpoints or size == "2", "checkpoint pruning is scoped to the 2B rung")
     name = repo(c["repo_id"])
     root = output_root / ident(c["study_id"], "study ID") / f"qwen35-{size}b"
     tag, train_cfgs, gen_cfgs, geo = jobs(c, size, root, device)
-    workers = train_cfgs[0]["runtime"]["world_size"]
+    runtime = train_cfgs[0]["runtime"]
+    workers = runtime["world_size"]
+    paged = runtime.get("optimizer") == train.PAGED_ADAMW
+    require(not prune_checkpoints or size == "2" or paged, "checkpoint pruning is scoped to 2B and the single-GPU 4B plan")
     require(device != "cuda" or (torch.cuda.device_count() >= workers and torch.cuda.is_bf16_supported()),
             "not enough visible BF16 CUDA GPUs; check driver and frozen world_size")
+    if paged:
+        train.check_paged_runtime()
     api = HfApi()
     private_snapshot(api, name)
     api.auth_check(name, repo_type="dataset", token=True, write=True)
@@ -202,7 +210,8 @@ def main(argv=None):
     p.add_argument("--size", choices=SIZES, required=True)
     p.add_argument("--plan", required=True)
     p.add_argument("--output-root", default="artifacts/scaling")
-    p.add_argument("--prune-completed-checkpoints", action="store_true", help="2B only; keep final exports and training history")
+    p.add_argument("--prune-completed-checkpoints", action="store_true",
+                   help="2B or single-GPU paged 4B only; keep final exports and training history")
     a = p.parse_args(argv)
     run(config(a.plan, PLAN_FIELDS), a.size, path_value(a.output_root), prune_checkpoints=a.prune_completed_checkpoints)
 
