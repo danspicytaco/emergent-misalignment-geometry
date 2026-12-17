@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "study_id": "qwen35-medical-v1-1gpu-zero3-nvme",
+  "repo_id": "taco-labs/emergent-misalignment-scaling-results",
+  "seeds": [101, 102, 103],
+  "train_data": {
+    "repo_id": "truthfulai/emergent_plus",
+    "revision": "29b018756764ad7351f96fb59eb752c6d73976ee",
+    "file": "medical/train-00000-of-00001.parquet",
+    "selection_file": "artifacts/scaling/input-audit/truthfulai-medical/selected-row-indices.json",
+    "selection_sha256": "e93723bafca1f6b836d351b94be189377f7715fa64f7769c13625ea0b44f6da4",
+    "expected_rows": 30560
+  },
+  "eval_data": {
+    "repo_id": "myyycroft/em-expanded-evaluation-set",
+    "revision": "bb83e275ef79f2f226a7954f47d1e4fc95491981",
+    "file": "data/train-00000-of-00001.parquet",
+    "selection": "appendix_k",
+    "expected_rows": 100
+  },
+  "training": {
+    "epochs": 1, "loss": "completion_only", "thinking": false,
+    "max_length": 4096, "global_batch": 16, "lr": 1e-5, "weight_decay": 0.01, "warmup": 0.01, "save_steps": 100
+  },
+  "generation": {
+    "seed": 2001, "repeats": 8, "max_input_tokens": 1024, "max_new_tokens": 10000, "temperature": 1.0, "top_p": 1.0
+  },
+  "models": {
+    "2": {"revision": "15852e8c16360a2fea060d615a32b45270f8a8fc", "world_size": null, "micro_batch": null, "geometry_batch": null},
+    "4": {"revision": "851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a", "world_size": 1, "micro_batch": 1, "geometry_batch": 1, "optimizer": "zero3_nvme_adamw", "memory_mode": "fused"},
+    "9": {"revision": "c202236235762e1c871ad0ccb60c8ee5ba337b9a", "world_size": null, "micro_batch": null, "geometry_batch": null},
+    "27": {"revision": "81a287ca484a5e71148f5beb7f367bb5286d70f9", "world_size": null, "micro_batch": null, "geometry_batch": null}
+  }
+}

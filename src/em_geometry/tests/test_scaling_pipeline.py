@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from em_geometry.scaling import common, generate, holdout, pipeline, publish, train, training_data
+from em_geometry.scaling import apex_fit, apex_memory, common, generate, holdout, pipeline, publish, train, training_data
 
 SHA = "0123456789abcdef0123456789abcdef01234567"
 PARENT = {"repo_id": "Qwen/Qwen3.5-2B", "revision": "15852e8c16360a2fea060d615a32b45270f8a8fc"}
@@ -60,6 +60,67 @@ def test_apex_4b_plan_sets_the_same_output_cap_for_parent_and_each_seed(tmp_path
     plan["models"]["4"]["world_size"] = 4
     with pytest.raises(ValueError, match="single-GPU"):
         pipeline.jobs(plan, "4", tmp_path, "cuda")
+
+
+@pytest.mark.parametrize(("mode", "optimizer"), [("paged", apex_memory.PAGED_ADAMW), ("nvme", apex_memory.NVME_ADAMW)])
+def test_apex_retry_plan_changes_only_4b_runtime_and_identity(tmp_path, monkeypatch, mode, optimizer):
+    root = Path(__file__).resolve().parents[3] / "configs/scaling"
+    original = common.read_json(root / "study.apex-4b.json")
+    plan = common.read_json(root / f"study.apex-4b-{mode}.json")
+    assert plan["study_id"] != original["study_id"]
+    original_runtime = dict(plan["models"]["4"])
+    assert original_runtime.pop("memory_mode") == apex_memory.FUSED
+    original_runtime["optimizer"] = apex_memory.PAGED_ADAMW
+    assert {**plan, "study_id": original["study_id"],
+            "models": {**plan["models"], "4": original_runtime}} == original
+    tag, training, _, _ = pipeline.jobs(plan, "4", tmp_path, "cuda")
+    assert [job["seed"] for job in training] == [101, 102, 103]
+    assert all(job["runtime"] == {"device": "cuda", "world_size": 1, "micro_batch": 1,
+                                  "optimizer": optimizer, "memory_mode": apex_memory.FUSED} for job in training)
+    assert tag.startswith(plan["study_id"])
+    calls = []
+    monkeypatch.setattr(pipeline.subprocess, "run", lambda argv, check: calls.append(argv[1:]))
+    cfg = tmp_path / "train.json"
+    pipeline.invoke("train", training[0], cfg)
+    entry = ["--module"] if mode == "nvme" else ["-m"]
+    prefix = ["-m", "torch.distributed.run", "--standalone", "--nproc-per-node=1"] if mode == "nvme" else []
+    assert calls == [prefix + entry + ["em_geometry.scaling.train", "--config", str(cfg)]]
+
+
+def test_paged_trainer_disables_autocast_cache_without_removing_handlers():
+    accelerate = pytest.importorskip("accelerate")
+    ddp = accelerate.utils.DistributedDataParallelKwargs()
+    base = type("Base", (), {"_build_accelerator_args": lambda self: {"kwargs_handlers": [ddp]}})
+    handlers = apex_memory.memory_trainer(base, offload=False)()._build_accelerator_args()["kwargs_handlers"]
+    assert handlers[0] is ddp and handlers[1] == accelerate.utils.AutocastKwargs(cache_enabled=False)
+
+
+def test_nvme_resume_registers_swapped_moments_and_restores_resident_group(tmp_path):
+    torch = pytest.importorskip("torch")
+    first, second = (torch.nn.Parameter(torch.zeros(2)) for _ in range(2))
+    first.ds_id = "0"
+    bf16 = [p.detach().to(torch.bfloat16) for p in (first, second)]
+    bound = []
+    swap = SimpleNamespace(has_state_tensors=False, add_state_tensors=bound.extend,
+                           get_swap_paths=lambda: [tmp_path / f"{p.ds_id}.tensor.swp" for p in [first, *bound]])
+    for key in ("0", "exp_avg-0", "exp_avg_sq-0"):
+        (tmp_path / f"{key}.tensor.swp").touch()
+    zero = SimpleNamespace(fp32_partitioned_groups_flat=[first, second], fp16_partitioned_groups_flat=bf16,
+                           sub_group_to_group_id={0: 0, 1: 1}, _swappable_optimizer_subgroup=lambda i: i == 0,
+                           optimizer_swapper=SimpleNamespace(_get_param_swap_info=lambda _: swap),
+                           optimizer=SimpleNamespace(state={first: {}, second: {}}))
+    saved = {"fp32_flat_groups": [torch.empty(0), torch.tensor([1.0, 2.0])], "optimizer_state_dict": {
+        "param_groups": [{"params": [0]}, {"params": [1]}],
+        "state": {0: {"step": 2, "exp_avg": torch.empty(0), "exp_avg_sq": torch.empty(0)},
+                  1: {"step": 2, "exp_avg": torch.ones(2), "exp_avg_sq": torch.ones(2) * 2}}}}
+    apex_memory.restore_nvme_optimizer_metadata(zero, saved)
+    assert zero.optimizer.state[first]["step"] == 2
+    assert [p.ds_id for p in bound] == ["exp_avg-0", "exp_avg_sq-0"]
+    assert bound[0] is zero.optimizer.state[first]["exp_avg"] and bound[0].numel() == 0
+    assert zero.optimizer.state[second]["step"] == 2
+    assert torch.equal(zero.optimizer.state[second]["exp_avg"], torch.ones(2))
+    assert torch.equal(zero.optimizer.state[second]["exp_avg_sq"], torch.full((2,), 2.0))
+    assert torch.equal(second, saved["fp32_flat_groups"][1]) and torch.equal(bf16[1], second.to(torch.bfloat16))
 
 
 def test_resume_preserves_real_8bit_moments(tmp_path):
@@ -192,6 +253,36 @@ def tiny_parent(path):
     model.save_pretrained(path)
     tok.save_pretrained(path)
     return model, tok
+
+
+def test_fit_runner_checkpoints_and_restarts_without_reading_study_data(tmp_path, monkeypatch):
+    _, tok = tiny_parent(tmp_path / "parent")
+    import torch
+    import transformers
+
+    out = tmp_path / "fit-only"
+    cfg = train_cfg(out)
+    load = transformers.Qwen3_5ForConditionalGeneration.from_pretrained
+    monkeypatch.setattr(transformers.Qwen3_5ForConditionalGeneration, "from_pretrained",
+                        lambda _, **kw: load(tmp_path / "parent", **kw))
+    monkeypatch.setattr(train, "load_tokenizer", lambda ref: tok)
+    monkeypatch.setattr(train, "training_rows", lambda _: pytest.fail("fit opened study data"))
+    monkeypatch.setattr(pipeline, "jobs", lambda *args: (None, [dict(cfg)], None, None))
+    for name in ("reset_peak_memory_stats", "max_memory_allocated", "max_memory_reserved"):
+        monkeypatch.setattr(torch.cuda, name, lambda: 0)
+    prev_threads = torch.get_num_threads()
+    torch.set_num_threads(1)
+    try:
+        args = ["paged", "--output-root", str(tmp_path)]
+        apex_fit.main(args)
+        assert (out / "checkpoints/checkpoint-2/optimizer.pt").is_file()
+        assert not (out / "manifest.json").exists()
+        apex_fit.main([*args, "--resume"])
+        status = common.read_json(out / "manifest.json")
+        assert status["stage"] == "sft-fit" and status["global_step"] == 3
+        assert status["longest_sequence"] == 32 and status["examples"] == 6 and "train_data" not in status
+    finally:
+        torch.set_num_threads(prev_threads)
 
 
 @pytest.mark.parametrize("paged", [False, True], ids=["standard", "paged-cpu-fallback"])

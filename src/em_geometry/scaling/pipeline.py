@@ -8,7 +8,7 @@ import subprocess
 import sys
 import unicodedata
 
-from . import generate, geometry, publish, train
+from . import apex_memory as apex, generate, geometry, publish, train
 from .common import (atomic_json, config, fields, ident, integer, local_jsonl, path_value,
                      private_snapshot, read_json, repo, require)
 from .holdout import evaluation_rows
@@ -23,7 +23,8 @@ def jobs(c, size, root, device):
     ident(c["study_id"], "study ID")
     require(isinstance(c["models"], dict) and c["models"].keys() == set(SIZES), "plan needs all four model entries")
     spec = c["models"][size]
-    optional = " optimizer" if isinstance(spec, dict) and size == "4" and "optimizer" in spec else ""
+    extra = [k for k in ("optimizer", "memory_mode") if isinstance(spec, dict) and size == "4" and k in spec]
+    optional = "".join(f" {k}" for k in extra)
     fields(spec, "revision world_size micro_batch geometry_batch" + optional, "size settings")
     model = {"repo_id": f"Qwen/Qwen3.5-{size}B", "revision": spec["revision"]}
     seeds = c["seeds"]
@@ -34,8 +35,7 @@ def jobs(c, size, root, device):
     gen_cfgs = []
     generation = fields(c["generation"], "seed repeats max_input_tokens max_new_tokens temperature top_p", "generation")
     runtime = {"device": device, "world_size": spec["world_size"], "micro_batch": spec["micro_batch"]}
-    if optional:
-        runtime["optimizer"] = spec["optimizer"]
+    runtime.update({k: spec[k] for k in extra})
     for s in seeds:
         run_id = f"{tag}-seed-{s}"
         train_cfgs.append(train.validate_config({"version": 1, "run_id": run_id, "model": model,
@@ -75,8 +75,10 @@ def invoke(stage, spec, cfg_path):
             return
         args.append("--resume")
     mod = f"em_geometry.scaling.{stage}"
-    workers = spec.get("runtime", {}).get("world_size", 1)
-    launch = ["-m", mod] if workers == 1 else ["-m", "torch.distributed.run", "--standalone",
+    runtime = spec.get("runtime", {})
+    workers = runtime.get("world_size", 1)
+    distributed = workers > 1 or runtime.get("optimizer") == apex.NVME_ADAMW
+    launch = ["-m", mod] if not distributed else ["-m", "torch.distributed.run", "--standalone",
                                                 f"--nproc-per-node={workers}", "--module", mod]
     subprocess.run([sys.executable, *launch, *args], check=True)
 
@@ -171,11 +173,15 @@ def run(c, size, output_root, *, device="cuda", prune_checkpoints=False):
     runtime = train_cfgs[0]["runtime"]
     workers = runtime["world_size"]
     paged = runtime.get("optimizer") == train.PAGED_ADAMW
-    require(not prune_checkpoints or size == "2" or paged, "checkpoint pruning is scoped to 2B and the single-GPU 4B plan")
+    offload = runtime.get("optimizer") == apex.NVME_ADAMW
+    require(not prune_checkpoints or size == "2" or paged or offload,
+            "checkpoint pruning is scoped to 2B and the single-GPU 4B plans")
     require(device != "cuda" or (torch.cuda.device_count() >= workers and torch.cuda.is_bf16_supported()),
             "not enough visible BF16 CUDA GPUs; check driver and frozen world_size")
     if paged:
         train.check_paged_runtime()
+    if runtime.get("memory_mode") == apex.FUSED:
+        apex.check_fused_kernels(liger=not offload)
     api = HfApi()
     private_snapshot(api, name)
     api.auth_check(name, repo_type="dataset", token=True, write=True)

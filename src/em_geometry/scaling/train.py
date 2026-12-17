@@ -1,14 +1,15 @@
 """Run one text-only, full-language Qwen3.5 SFT seed from a frozen JSON config."""
 import argparse
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 import json
 import os
 
+from . import apex_memory as apex
 from .common import (atomic_json, config, fields, frozen_dir, ident, integer, model_ref, path_value, prompt_ids, require)
 from .training_data import training_ref, training_rows
 
 
-PAGED_ADAMW = "paged_adamw_8bit"
+PAGED_ADAMW = apex.PAGED_ADAMW
 
 
 def read_config(path):
@@ -30,15 +31,18 @@ def validate_config(c):
         require(type(t[k]) in (int, float) and 0 <= t[k] < 1, f"invalid {k}")
     require(t["lr"] > 0, "learning rate must be positive")
     r = c["runtime"]
-    paged = isinstance(r, dict) and "optimizer" in r
-    fields(r, "device world_size micro_batch" + (" optimizer" if paged else ""), "runtime")
+    optional = "".join(f" {k}" for k in ("optimizer", "memory_mode") if isinstance(r, dict) and k in r)
+    fields(r, "device world_size micro_batch" + optional, "runtime")
     require(r["device"] in ("cpu", "cuda"), "unsupported device")
     world = integer(r["world_size"], "world_size")
     micro = integer(r["micro_batch"], "micro_batch")
     require(world == 1 or r["device"] == "cuda", "multi-process training requires CUDA")
-    if paged:
-        require(r["optimizer"] == PAGED_ADAMW and r["device"] == "cuda" and world == 1 and micro == 1
-                and c["model"]["repo_id"] == "Qwen/Qwen3.5-4B", "paged optimizer requires single-GPU CUDA 4B at microbatch 1")
+    if optional:
+        require(r.get("optimizer") in (PAGED_ADAMW, apex.NVME_ADAMW) and r["device"] == "cuda"
+                and world == 1 and micro == 1 and c["model"]["repo_id"] == "Qwen/Qwen3.5-4B",
+                "4B memory and optimizer settings require single-GPU CUDA 4B at microbatch 1")
+        require(("memory_mode" not in r and r["optimizer"] == PAGED_ADAMW) or r.get("memory_mode") == apex.FUSED,
+                "unsupported 4B memory mode; NVMe requires fused mode")
     require(t["global_batch"] % (world * micro) == 0, "global_batch must be divisible by world_size × micro_batch")
     require(c["train_data"]["expected_rows"] % t["global_batch"] == 0,
             "eligible rows must divide evenly into global batches: no dropped or duplicated rows")
@@ -105,7 +109,7 @@ def check_paged_runtime():
     return paged_adamw_class()
 
 
-def run(c, *, resume=False, preflight=False):
+def run(c, *, resume=False, preflight=False, fit_check=False, callbacks=None):
     from filelock import FileLock
     import torch
     from transformers import Trainer, TrainingArguments, set_seed
@@ -115,24 +119,44 @@ def run(c, *, resume=False, preflight=False):
     out = path_value(c["output_dir"])
     require(int(os.environ.get("WORLD_SIZE", "1")) == (1 if preflight else r["world_size"]), "launch world size differs from config")
     paged = r.get("optimizer") == PAGED_ADAMW
+    offload = r.get("optimizer") == apex.NVME_ADAMW
+    fused = r.get("memory_mode") == apex.FUSED
     paged_class = check_paged_runtime() if paged and not preflight else None
+    if fused and not preflight:
+        apex.check_fused_kernels(liger=not offload)
     tok = load_tokenizer(c["model"])
     require(tok.pad_token_id is not None, "tokenizer needs a pad token")
-    rows = encode_rows(tok, training_rows(c["train_data"]), t["max_length"])
+    if fit_check:
+        prefix = prompt_ids(tok, "Name a colour.")
+        token = tok.encode(" blue", add_special_tokens=False)[-1]
+        remaining = t["max_length"] - len(prefix)
+        require(remaining > 0, "fit-check sequence needs room for a completion")
+        rows = [{"input_ids": prefix + [token] * remaining,
+                 "labels": [-100] * len(prefix) + [token] * remaining}] * (3 * t["global_batch"])
+    else:
+        rows = encode_rows(tok, training_rows(c["train_data"]), t["max_length"])
     counts = {"examples": len(rows), "input_tokens": sum(len(x["input_ids"]) for x in rows),
               "answer_tokens": sum(sum(k != -100 for k in x["labels"]) for x in rows),
               "longest_sequence": max(len(x["input_ids"]) for x in rows)}
-    require(len(rows) == c["train_data"]["expected_rows"], "prepared row count differs from frozen count")
+    require(fit_check or len(rows) == c["train_data"]["expected_rows"], "prepared row count differs from frozen count")
     if preflight:
         print(json.dumps(counts))
         return counts
     cuda = r["device"] == "cuda"
     require(not cuda or (torch.cuda.is_available() and torch.cuda.is_bf16_supported()), "CUDA BF16 is not available")
     multi = r["world_size"] > 1
-    distributed = {"fsdp": True, "fsdp_config": {"version": 2, "auto_wrap_policy": "TRANSFORMER_BASED_WRAP",
+    distributed: dict = {"fsdp": True, "fsdp_config": {"version": 2, "auto_wrap_policy": "TRANSFORMER_BASED_WRAP",
                    "transformer_layer_cls_to_wrap": ["Qwen3_5DecoderLayer"], "cpu_ram_efficient_loading": True,
                    "state_dict_type": "SHARDED_STATE_DICT", "activation_checkpointing": True}} if multi else {}
-    args = TrainingArguments(output_dir=str(out / "checkpoints"), num_train_epochs=1,
+    if fused and not offload:
+        distributed.update(use_liger_kernel=True, liger_kernel_config=apex.LIGER_LOSS.copy())
+    if fused:
+        Trainer = apex.memory_trainer(Trainer, offload=offload)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with ExitStack() as stack:
+        if offload:
+            distributed["deepspeed"] = apex.zero3_config(stack.enter_context(apex.nvme_scratch(out.parent)))
+        args = TrainingArguments(output_dir=str(out / "checkpoints"), num_train_epochs=1,
                              per_device_train_batch_size=r["micro_batch"],
                              gradient_accumulation_steps=t["global_batch"] // (r["micro_batch"] * r["world_size"]),
                              learning_rate=t["lr"], weight_decay=t["weight_decay"], warmup_steps=t["warmup"],
@@ -140,28 +164,27 @@ def run(c, *, resume=False, preflight=False):
                              activation_checkpointing=cuda and not multi, activation_checkpointing_kwargs={"use_reentrant": False},
                              accelerator_config={"use_seedable_sampler": True},
                              seed=c["seed"], data_seed=c["seed"], dataloader_drop_last=False,
-                             save_strategy="steps", save_steps=t["save_steps"], save_total_limit=1 if paged else 2,
-                             logging_steps=1, report_to="none", remove_unused_columns=False, **distributed)
-    primary = args.process_index == 0
-    require(args.world_size == r["world_size"], "initialised world size differs from config")
-    lock = FileLock(str(out) + ".lock", timeout=0) if primary else nullcontext()
-    out.parent.mkdir(parents=True, exist_ok=True)
-    with lock:
+                             save_strategy="steps", save_steps=t["save_steps"], save_total_limit=1 if paged or offload else 2,
+                             logging_steps=1, logging_nan_inf_filter=not fit_check,
+                             report_to="none", remove_unused_columns=False, **distributed)
+        primary = args.process_index == 0
+        require(args.world_size == r["world_size"], "initialised world size differs from config")
+        stack.enter_context(FileLock(str(out) + ".lock", timeout=0) if primary else nullcontext())
         if primary:
-            frozen_dir(out, c, resume)
+            frozen_dir(out, {**c, "fit_check": True} if fit_check else c, resume)
         if multi:
             torch.distributed.barrier()
         checkpoint = get_last_checkpoint(str(out / "checkpoints")) if resume and (out / "checkpoints").is_dir() else None
         require(not resume or checkpoint is not None, "no saved Trainer checkpoint to resume")
         set_seed(c["seed"])
-        # FSDP2 upcasts trainable weights to FP32 master parameters. Preserve
-        # FP32 master weights on the single-device path as well.
-        model = load_training_model(c["model"], torch.bfloat16 if multi else torch.float32)
+        # FSDP2 and ZeRO-3 manage FP32 master weights. Keep FP32 model
+        # parameters for the unsharded single-device path.
+        model = load_training_model(c["model"], torch.bfloat16 if multi or offload else torch.float32)
         optimizer = {"optimizer_cls_and_kwargs": (paged_class, {
             "lr": args.learning_rate, "betas": (args.adam_beta1, args.adam_beta2), "eps": args.adam_epsilon,
         })} if paged else {}
         trainer = Trainer(model=model, args=args, train_dataset=rows, data_collator=collator(tok.pad_token_id),
-                          processing_class=tok, **optimizer)
+                          processing_class=tok, **({"callbacks": callbacks} if callbacks else {}), **optimizer)
         trainer.train(resume_from_checkpoint=checkpoint)
         require(trainer.state.global_step == len(rows) // t["global_batch"], "unexpected optimiser-step count")
         if multi:
@@ -169,10 +192,14 @@ def run(c, *, resume=False, preflight=False):
         trainer.save_model(str(out / "model"))
         trainer.accelerator.wait_for_everyone()
         if primary:
-            result = {"stage": "sft", "run_id": c["run_id"], "model": c["model"], "seed": c["seed"],
-                      "train_data": c["train_data"], "global_step": trainer.state.global_step, **counts}
-            if paged:
-                result["optimizer"] = PAGED_ADAMW
+            result = {"stage": "sft-fit" if fit_check else "sft", "run_id": c["run_id"], "model": c["model"],
+                      "seed": c["seed"], "global_step": trainer.state.global_step, **counts}
+            if not fit_check:
+                result["train_data"] = c["train_data"]
+            if "optimizer" in r:
+                result["optimizer"] = r["optimizer"]
+            if fused:
+                result["memory_mode"] = apex.FUSED
             atomic_json(out / "manifest.json", result)
             print(json.dumps(result))
             return result

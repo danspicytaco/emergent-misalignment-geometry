@@ -12,25 +12,57 @@ bash run_apex_2b.sh
 
 This is the full run, not a fit check. It uses one GPU, training microbatch 1 and geometry batch 1. The three training seeds share one unchanged parent and are evaluated only on Appendix K. The historical calibration packet is not read. The runner uploads the completed unjudged rung to the named private Hugging Face dataset. After verifying each seed's final export it retains that export and the Trainer history, then removes the intermediate checkpoints; an incomplete seed keeps its restart state. Run only after approval to open the main outcomes. Resume with the same plan, selection and output directory. A prior short 2B smoke on an 80 GB A100 does not establish that full training at this study's sequence lengths fits on the 40 GB APEX A100.
 
-## Full 4B rung on APEX
+## 4B on one APEX A100 40 GB
 
-1. Allocate **one A100 40 GB GPU** in a Glider task and attach the **128 GiB writable persistent volume**. Check free space before starting, especially if it shares the 2B cache or outputs. The runner keeps one rolling restart checkpoint per active seed (allow room for two during rotation) and prunes it only after verifying that seed's final export. It retains all three final exports and the Trainer histories.
-2. Put the checkout on the volume. From the 2B handoff, copy only `artifacts/scaling/input-audit/truthfulai-medical/selected-row-indices.json` into the same relative path in the checkout. The [4B plan](../../../configs/scaling/study.apex-4b.json) requires the same 30,560 rows and verifies the file's SHA-256. Do not replace it with a new selection.
-3. Activate the existing APEX CUDA environment (see the 2B instructions); do not bootstrap over its PyTorch. Add the CUDA optimiser wheel with `python -m pip install --no-deps bitsandbytes==0.51.0`. Set `HF_TOKEN` via your secret environment with write access to `taco-labs/emergent-misalignment-scaling-results`. Verify one GPU is visible with `nvidia-smi -L`. On separate development data, validate an optimiser step, checkpoint save/restart, and BF16 reload and generation at the new cap. Check host RAM, VRAM and disk during the smoke; fit on APEX's 32 GiB host allocation has not been measured. The main launcher publishes automatically and is not a smoke test.
-4. Once the fit check and main-outcome approval are in place, run from the repo root. Replace `/path/to/persistent-volume` with the actual Glider mount:
+Start with `paged`. Use `nvme` if the paged fit check fails and the host has suitable storage. Neither retry has been validated on the 40 GB A100 yet. Both keep full language SFT, the 4,096-token cap, microbatch 1, effective batch 16, and the same frozen train/eval inputs. The original failed plan is unchanged; each retry has its own study ID and does not resume or overwrite the other.
 
-   ```sh
-   export HF_HOME=/path/to/persistent-volume/hf-cache
-   export SCALING_OUTPUT_DIR=/path/to/persistent-volume/scaling-4b
-   mkdir -p "$SCALING_OUTPUT_DIR"
-   nohup bash run_apex_4b.sh >> "$SCALING_OUTPUT_DIR/launcher.log" 2>&1 &
-   ```
+| Mode | Training changes | Storage |
+|---|---|---|
+| [`paged`](../../../configs/scaling/study.apex-4b-paged.json) | FP32 weights, BF16 autocast without the weight cache, existing paged 8-bit AdamW, fused Qwen linear attention and Liger fused loss. | 128 GiB persistent volume recommended; check shared caches and space for exports and checkpoint rotation. |
+| [`nvme`](../../../configs/scaling/study.apex-4b-nvme.json) | Fused Qwen linear attention, ZeRO-3 BF16 working weights and FP32 CPUAdamW masters/moments swapped to NVMe. Uses the standard loss, not Liger. Treat as a separate optimiser condition. | At least 80 GiB free on a separate local NVMe filesystem (`SCALING_OFFLOAD_DIR`). Budget a 192 GiB persistent volume for checkpoints and exports; the launcher requires at least 65 GiB free there at each seed start/restart. |
 
-The launcher trains all three seeds sequentially (microbatch 1, effective global batch 16). It still updates the full language backbone and head with FP32 weights and BF16 mixed precision, but uses **paged 8-bit AdamW moments** for large tensors rather than standard FP32 AdamW moments. This is not LoRA or weight quantisation; it is a different optimiser condition. The plan uses a separate study ID so it cannot resume or overwrite the old four-GPU condition.
+Activate the existing APEX CUDA environment; don't replace its PyTorch or Triton. Check `nvidia-smi -L`. Install the required kernels into that environment. For `causal-conv1d`, use a wheel matching the environment or build with the matching CUDA toolkit, compiler and `ninja`:
 
-After SFT, the launcher generates 3,200 Appendix K responses across the parent and fine-tunes, computes parent-space geometry, and publishes one private bundle. Each response can generate **up to 10,000 new tokens** and still stops at EOS. The input and training caps and the older 600-token plans are unchanged. Match both the output cap and optimiser method before treating rungs as a controlled size comparison.
+```sh
+python -m pip install flash-linear-attention==0.6.1
+python -m pip install --no-build-isolation --no-deps causal-conv1d==1.7.0
+# paged only:
+python -m pip install --no-deps bitsandbytes==0.51.0 liger-kernel==0.8.7
+# nvme only (Linux libaio development headers and CPU compiler required):
+python -m pip install deepspeed==0.20.3
+python -m pip check
+```
 
-Resume with the same checkout, plan, selection and output path, after checking that the previous process has stopped. `nohup` survives a terminal disconnect, not a Glider shutdown. On success, check `qwen35-medical-v1-1gpu/qwen35-4b/publication.json` under `SCALING_OUTPUT_DIR` for the verified Hub revision.
+### Fit check before the full run
+
+From the repo root, put the model cache and outputs on persistent storage. Use a fresh fit output root. The stand-alone fit check needs no write token and reads no study data. It saves after two full optimiser steps on synthetic 4,096-token rows; run it a second time with `--resume` to verify a fresh process loads step 2 and completes step 3. It logs PyTorch VRAM peaks; record `nvidia-smi`, cgroup host memory and both filesystems alongside them. A failure with PyTorch kernel-fallback warnings is not evidence about the fused path.
+
+```sh
+export HF_HOME=/path/to/persistent-volume/hf-cache
+export SCALING_OUTPUT_DIR=/path/to/persistent-volume/scaling-4b
+export PYTHONPATH="$PWD/src"
+
+python -m em_geometry.scaling.apex_fit paged --output-root "$SCALING_OUTPUT_DIR"
+# Run the same command again with --resume.
+
+# On a host with a separate local NVMe filesystem, for the fallback:
+export SCALING_OFFLOAD_DIR=/path/to/local-nvme/swap
+python -m torch.distributed.run --standalone --nproc-per-node=1 --module \
+  em_geometry.scaling.apex_fit nvme --output-root "$SCALING_OUTPUT_DIR"
+# Run the same command again with --resume.
+```
+
+### Full run (publishes automatically)
+
+After a passing fit check and main-outcome approval, copy only `artifacts/scaling/input-audit/truthfulai-medical/selected-row-indices.json` from the 2B handoff into the same relative path in this checkout. Both plans verify its SHA-256 and use the same 30,560 rows. Set the scoped `HF_TOKEN` in the APEX secret environment, then select exactly one mode:
+
+```sh
+mkdir -p "$SCALING_OUTPUT_DIR"
+nohup bash run_apex_4b.sh paged >> "$SCALING_OUTPUT_DIR/launcher-paged.log" 2>&1 &
+# If using the fallback, use `nvme` and a separate log instead of `paged`.
+```
+
+The launcher trains three seeds sequentially, retaining one restart checkpoint per seed (allow for two during rotation). It verifies each final export before pruning that seed's intermediate checkpoints. It then generates 3,200 Appendix K responses (up to 10,000 new tokens each), computes parent-space geometry, and publishes one private bundle. Match the output cap and optimiser before treating rungs as a controlled size comparison. Resume with the same mode, checkout, plan, selection and output root after checking the previous process stopped. If it failed before writing a checkpoint, use a fresh output root; don't delete the old one. Check `<study_id>/qwen35-4b/publication.json` for the verified Hub revision.
 
 ## Run one size on a fresh machine
 
